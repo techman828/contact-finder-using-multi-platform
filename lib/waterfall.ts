@@ -106,7 +106,7 @@ export class UserError extends Error {
 }
 
 /** Insert a search plus one 'pending' step per active provider. Call advance() afterwards. */
-export async function createSearch(linkedinUrl: string): Promise<number> {
+export async function createSearch(linkedinUrl: string, integrationKeyId?: number): Promise<number> {
   const [configs, general] = await Promise.all([getProviderConfigs(), getGeneralSettings()]);
   const active = configs.filter((c) => c.enabled && c.activeKeys > 0);
   if (!active.length) throw new UserError('No provider is enabled with an API key. Add one in Settings.');
@@ -114,8 +114,9 @@ export async function createSearch(linkedinUrl: string): Promise<number> {
   const sql = await db();
   return sql.begin(async (tx) => {
     const [s] = await tx`
-      INSERT INTO searches (linkedin_url, status, stop_when)
-      VALUES (${linkedinUrl}, 'running', ${general.stopWhen}) RETURNING id`;
+      INSERT INTO searches (linkedin_url, status, stop_when, integration_key_id)
+      VALUES (${linkedinUrl}, 'running', ${integrationKeyId === undefined ? general.stopWhen : 'email'}, ${integrationKeyId ?? null})
+      RETURNING id`;
     for (const [i, c] of active.entries()) {
       await tx`INSERT INTO provider_results (search_id, provider, position, status) VALUES (${s.id}, ${c.id}, ${i}, 'pending')`;
     }

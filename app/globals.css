@@ -241,3 +241,10 @@ table.history { width: 100%; border-collapse: collapse; }
   .key-item .key-actions { grid-column: 2 / -1; justify-content: flex-end; }
   .key-add { grid-template-columns: 1fr; }
 }
+
+.integration-actions { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; }
+.integration-key {
+  display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap;
+  gap: 8px; padding: 10px 12px; overflow-wrap: anywhere;
+}
+.integration-key + .integration-key { border-top: 1px solid var(--border); }

@@ -3,10 +3,13 @@
 import { useCallback, useRef, useState } from 'react';
 
 /** fetch JSON with error messages from the API's { error } body. */
-export async function api<T = any>(path: string, opts: { method?: string; body?: unknown } = {}): Promise<T> {
+export async function api<T = any>(path: string, opts: { method?: string; body?: unknown; token?: string } = {}): Promise<T> {
   const res = await fetch(path, {
     method: opts.method,
-    headers: opts.body !== undefined ? { 'Content-Type': 'application/json' } : undefined,
+    headers: {
+      ...(opts.body !== undefined ? { 'Content-Type': 'application/json' } : {}),
+      ...(opts.token ? { Authorization: `Bearer ${opts.token}` } : {}),
+    },
     body: opts.body !== undefined ? JSON.stringify(opts.body) : undefined,
     cache: 'no-store',
   });

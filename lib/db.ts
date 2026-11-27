@@ -86,6 +86,16 @@ const SCHEMA = `
   );
   CREATE INDEX IF NOT EXISTS idx_pr_search ON provider_results (search_id);
 
+  CREATE TABLE IF NOT EXISTS integration_keys (
+    id SERIAL PRIMARY KEY,
+    label TEXT NOT NULL,
+    secret_hash TEXT NOT NULL UNIQUE,
+    preview TEXT NOT NULL,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+    revoked_at TIMESTAMPTZ
+  );
+  ALTER TABLE searches ADD COLUMN IF NOT EXISTS integration_key_id INT REFERENCES integration_keys(id);
+
   -- Several API keys per provider, tried in position order with automatic failover.
   CREATE TABLE IF NOT EXISTS api_keys (
     id                 SERIAL PRIMARY KEY,

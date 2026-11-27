@@ -96,3 +96,25 @@ npm run typecheck
 ```
 
 The engine tests cover key failover and demotion, saving the key list (add, rename, reorder, delete, reject duplicates, raw keys never exposed), migration from the old single-key setting, the stop rule, the fall-through to the next provider, error handling, the callback-then-resume flow, a callback arriving before the provider's 201 response, timeouts with late results, concurrent `advance()` calls, interrupted steps, and history search and paging.
+
+## Email finder API
+
+Set a private `INTEGRATION_ADMIN_TOKEN` on the server (for example, generate one with `openssl rand -hex 32`). Open **API Keys**, unlock it using that token, and create a labeled key for each integration. Copy the generated key when it appears. To rotate a key, create a replacement, update the integration, then revoke the original.
+
+Send requests from your integration's backend over HTTPS. Restrict access to the dashboard and its existing internal routes at your deployment boundary when exposing the versioned API to other platforms. The API key protects the versioned email search endpoints. The existing dashboard assumes private access.
+
+```sh
+curl -X POST "$BASE_URL/api/v1/email-searches" \
+  -H "Authorization: Bearer $CONTACT_FINDER_API_KEY" \
+  -H 'Content-Type: application/json' \
+  -d '{"url":"https://www.linkedin.com/in/username"}'
+```
+
+The response is HTTP 202 with an `id`, normalized `url`, and `status: "running"`. Poll the URL in the `Location` header with the same key.
+
+```sh
+curl "$BASE_URL/api/v1/email-searches/$SEARCH_ID" \
+  -H "Authorization: Bearer $CONTACT_FINDER_API_KEY"
+```
+
+The poll response includes `id`, `url`, `status`, and `emails`. Status values are `running`, `done`, `not_found`, and `error`. An invalid or revoked key returns 401. An unknown search or a search started with a different key returns 404.

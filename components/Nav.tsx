@@ -6,6 +6,7 @@ import { usePathname } from 'next/navigation';
 const LINKS = [
   { href: '/', label: 'Search' },
   { href: '/settings', label: 'Settings' },
+  { href: '/api-keys', label: 'API Keys' },
 ];
 
 export default function Nav() {
