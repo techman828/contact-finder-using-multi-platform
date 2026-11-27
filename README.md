@@ -99,6 +99,8 @@ The engine tests cover key failover and demotion, saving the key list (add, rena
 
 ## Email finder API
 
+Open **API Docs** at `/api-docs` for the integration guide. Import `/openapi.json` into platforms that support OpenAPI.
+
 Set a private `INTEGRATION_ADMIN_TOKEN` on the server (for example, generate one with `openssl rand -hex 32`). Open **API Keys**, unlock it using that token, and create a labeled key for each integration. Copy the generated key when it appears. To rotate a key, create a replacement, update the integration, then revoke the original.
 
 Send requests from your integration's backend over HTTPS. Restrict access to the dashboard and its existing internal routes at your deployment boundary when exposing the versioned API to other platforms. The API key protects the versioned email search endpoints. The existing dashboard assumes private access.

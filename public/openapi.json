@@ -1,0 +1,312 @@
+{
+  "openapi": "3.0.3",
+  "info": {
+    "title": "Contact Finder Email API",
+    "version": "1.0.0",
+    "description": "Find email addresses from a LinkedIn profile URL. Create an integration key on the API Keys page and use that key for both operations."
+  },
+  "servers": [
+    {
+      "url": "/",
+      "description": "The Contact Finder deployment serving this specification"
+    }
+  ],
+  "security": [
+    {
+      "bearerAuth": []
+    }
+  ],
+  "paths": {
+    "/api/v1/email-searches": {
+      "post": {
+        "operationId": "startEmailSearch",
+        "summary": "Start an email search",
+        "description": "Creates a search and returns immediately. Poll the Location URL until the search stops running.",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SearchRequest"
+              },
+              "example": {
+                "url": "https://www.linkedin.com/in/example-person"
+              }
+            }
+          }
+        },
+        "responses": {
+          "202": {
+            "description": "Search accepted",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AcceptedSearch"
+                },
+                "example": {
+                  "id": 42,
+                  "url": "https://www.linkedin.com/in/example-person",
+                  "status": "running"
+                }
+              }
+            },
+            "headers": {
+              "Location": {
+                "description": "Relative URL to poll using the same key",
+                "schema": {
+                  "type": "string"
+                },
+                "example": "/api/v1/email-searches/42"
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid profile URL or no enabled provider with a configured key",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Missing, invalid, or revoked key",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                },
+                "example": {
+                  "error": "Invalid API key."
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Unexpected server error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/email-searches/{id}": {
+      "get": {
+        "operationId": "getEmailSearch",
+        "summary": "Get search status and emails",
+        "description": "Use the same integration key that started the search. Poll while status is running.",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "description": "ID returned when the search was started",
+            "schema": {
+              "type": "integer",
+              "minimum": 1
+            },
+            "example": 42
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Search status and current emails",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SearchResult"
+                },
+                "example": {
+                  "id": 42,
+                  "url": "https://www.linkedin.com/in/example-person",
+                  "status": "done",
+                  "emails": [
+                    {
+                      "value": "person@example.com",
+                      "type": "work",
+                      "verified": true,
+                      "sources": [
+                        "Prospeo"
+                      ]
+                    }
+                  ]
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid search ID",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Missing, invalid, or revoked key",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                },
+                "example": {
+                  "error": "Invalid API key."
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Search unavailable to this key",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                },
+                "example": {
+                  "error": "Search not found."
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Unexpected server error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+  },
+  "components": {
+    "securitySchemes": {
+      "bearerAuth": {
+        "type": "http",
+        "scheme": "bearer",
+        "description": "An app-issued integration key"
+      }
+    },
+    "schemas": {
+      "SearchRequest": {
+        "type": "object",
+        "required": [
+          "url"
+        ],
+        "properties": {
+          "url": {
+            "type": "string",
+            "description": "LinkedIn personal profile URL"
+          }
+        }
+      },
+      "AcceptedSearch": {
+        "type": "object",
+        "required": [
+          "id",
+          "url",
+          "status"
+        ],
+        "properties": {
+          "id": {
+            "type": "integer",
+            "minimum": 1
+          },
+          "url": {
+            "type": "string",
+            "format": "uri"
+          },
+          "status": {
+            "type": "string",
+            "enum": [
+              "running"
+            ]
+          }
+        }
+      },
+      "SearchResult": {
+        "type": "object",
+        "required": [
+          "id",
+          "url",
+          "status",
+          "emails"
+        ],
+        "properties": {
+          "id": {
+            "type": "integer",
+            "minimum": 1
+          },
+          "url": {
+            "type": "string",
+            "format": "uri"
+          },
+          "status": {
+            "type": "string",
+            "enum": [
+              "running",
+              "done",
+              "not_found",
+              "error"
+            ]
+          },
+          "emails": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Email"
+            }
+          }
+        }
+      },
+      "Email": {
+        "type": "object",
+        "required": [
+          "value",
+          "type",
+          "verified",
+          "sources"
+        ],
+        "properties": {
+          "value": {
+            "type": "string"
+          },
+          "type": {
+            "type": "string",
+            "nullable": true
+          },
+          "verified": {
+            "type": "boolean"
+          },
+          "sources": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          }
+        }
+      },
+      "Error": {
+        "type": "object",
+        "required": [
+          "error"
+        ],
+        "properties": {
+          "error": {
+            "type": "string"
+          }
+        }
+      }
+    }
+  }
+}

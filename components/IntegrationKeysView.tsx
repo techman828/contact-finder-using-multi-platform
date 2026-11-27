@@ -1,5 +1,6 @@
 'use client';
 
+import Link from 'next/link';
 import { useState, type FormEvent } from 'react';
 import type { IntegrationKey } from '@/lib/integration-keys';
 import { api } from './client';
@@ -124,6 +125,7 @@ export default function IntegrationKeysView() {
         <p>Send <code>Authorization: Bearer YOUR_API_KEY</code> with both requests.</p>
         <p><code>POST /api/v1/email-searches</code> with a JSON body such as <code>{'{"url":"https://www.linkedin.com/in/username"}'}</code>.</p>
         <p>Poll <code>GET /api/v1/email-searches/ID</code> using the returned search ID until the status leaves <code>running</code>. The response includes an <code>emails</code> array.</p>
+        <Link href="/api-docs">View API documentation</Link>
       </section>
     </>
   );

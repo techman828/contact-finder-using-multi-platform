@@ -248,3 +248,12 @@ table.history { width: 100%; border-collapse: collapse; }
   gap: 8px; padding: 10px 12px; overflow-wrap: anywhere;
 }
 .integration-key + .integration-key { border-top: 1px solid var(--border); }
+
+.api-docs pre { overflow-x: auto; padding: 12px; border-radius: 8px; background: var(--chip); }
+.api-docs dl { display: grid; grid-template-columns: max-content 1fr; gap: 8px 16px; }
+.api-docs dd { margin: 0; }
+
+@media (max-width: 520px) {
+  .topbar { flex-wrap: wrap; height: auto; gap: 4px; padding-block: 8px; }
+  .tabs { flex-wrap: wrap; }
+}

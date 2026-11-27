@@ -7,6 +7,7 @@ const LINKS = [
   { href: '/', label: 'Search' },
   { href: '/settings', label: 'Settings' },
   { href: '/api-keys', label: 'API Keys' },
+  { href: '/api-docs', label: 'API Docs' },
 ];
 
 export default function Nav() {
