@@ -16,6 +16,21 @@ export interface DraftKey extends Partial<Omit<PublicKey, 'id' | 'label' | 'enab
 
 export const draftFromPublic = (k: PublicKey): DraftKey => ({ ...k, uid: `k${k.id}` });
 
+/** Server-maintained key status — safe to apply without overwriting the user's in-progress label/enabled edits. */
+export const keyStatusFields = (k: PublicKey) => ({
+  credits: k.credits,
+  creditsCheckedAt: k.creditsCheckedAt,
+  lastErrorCode: k.lastErrorCode,
+  lastErrorAt: k.lastErrorAt,
+  lastUsedAt: k.lastUsedAt,
+});
+
+/** `silent`: not a user edit (nothing to save). `typing`: debounce the save until the user pauses. */
+export interface KeyChangeOpts {
+  silent?: boolean;
+  typing?: boolean;
+}
+
 const ERROR_TEXT: Record<string, string> = {
   NO_CREDITS: 'out of credits',
   INVALID_API_KEY: 'invalid key',
@@ -36,7 +51,7 @@ const maskRaw = (k: string) => (k.length > 8 ? `••••${k.slice(-4)}` : '�
 
 function KeyStatus({ k }: { k: DraftKey }) {
   if (k.check) return <span className={`help ${k.check.ok ? 'ok-text' : 'err-text'}`}>{k.check.text}</span>;
-  if (!k.id) return <span className="chip">new · unsaved</span>;
+  if (!k.id) return <span className="chip">not saved yet</span>;
   const parts: React.ReactNode[] = [];
   if (k.lastErrorCode) {
     parts.push(
@@ -69,14 +84,14 @@ export default function KeyList({
   keyHelp: string;
   canCheckCredits: boolean;
   keys: DraftKey[];
-  onChange: (keys: DraftKey[], opts?: { silent?: boolean }) => void;
+  onChange: (keys: DraftKey[], opts?: KeyChangeOpts) => void;
 }) {
   const [newKey, setNewKey] = useState('');
   const [newLabel, setNewLabel] = useState('');
   const [addError, setAddError] = useState<string | null>(null);
 
-  const patch = (uid: string, p: Partial<DraftKey>, silent = false) =>
-    onChange(keys.map((k) => (k.uid === uid ? { ...k, ...p } : k)), { silent });
+  const patch = (uid: string, p: Partial<DraftKey>, opts?: KeyChangeOpts) =>
+    onChange(keys.map((k) => (k.uid === uid ? { ...k, ...p } : k)), opts);
 
   const move = (i: number, dir: -1 | 1) => {
     const next = [...keys];
@@ -108,15 +123,15 @@ export default function KeyList({
   }
 
   async function check(k: DraftKey) {
-    patch(k.uid, { check: { ok: true, text: 'Checking…' } }, true);
+    patch(k.uid, { check: { ok: true, text: 'Checking…' } }, { silent: true });
     try {
       const r = k.id
         ? await api<{ credits: number | null; plan?: string; key: PublicKey }>(`/api/keys/${k.id}/credits`, { method: 'POST' })
         : await api<{ credits: number | null; plan?: string }>(`/api/providers/${providerId}/credits`, { method: 'POST', body: { apiKey: k.apiKey } });
-      const fresh = 'key' in r && r.key ? { ...r.key } : {};
-      patch(k.uid, { ...fresh, check: { ok: true, text: `✓ ${r.credits ?? '?'} credits${r.plan ? ` (${r.plan})` : ''}` } }, true);
+      const fresh = 'key' in r && r.key ? keyStatusFields(r.key as PublicKey) : {};
+      patch(k.uid, { ...fresh, check: { ok: true, text: `✓ ${r.credits ?? '?'} credits${r.plan ? ` (${r.plan})` : ''}` } }, { silent: true });
     } catch (e: any) {
-      patch(k.uid, { check: { ok: false, text: `✕ ${e.message}` } }, true);
+      patch(k.uid, { check: { ok: false, text: `✕ ${e.message}` } }, { silent: true });
     }
   }
 
@@ -149,7 +164,7 @@ export default function KeyList({
                 value={k.label}
                 maxLength={60}
                 placeholder={`Key ${i + 1}`}
-                onChange={(e) => patch(k.uid, { label: e.target.value })}
+                onChange={(e) => patch(k.uid, { label: e.target.value }, { typing: true })}
                 aria-label="Key label"
               />
               <code className="key-preview">{k.id ? k.preview : maskRaw(k.apiKey || '')}</code>
@@ -164,7 +179,7 @@ export default function KeyList({
                   className="icon-btn"
                   title="Remove key"
                   onClick={() => {
-                    if (!k.id || confirm(`Remove "${k.label}" (${k.preview}) from ${providerName}? It is deleted when you save.`)) {
+                    if (!k.id || confirm(`Remove "${k.label}" (${k.preview}) from ${providerName}? It is deleted right away.`)) {
                       onChange(keys.filter((x) => x.uid !== k.uid));
                     }
                   }}
@@ -177,7 +192,13 @@ export default function KeyList({
         </ul>
       )}
 
-      <div className="key-add">
+      <div
+        className="key-add"
+        onBlur={(e) => {
+          // A key pasted but not explicitly added is added (and saved) once focus leaves this row.
+          if (newKey.trim() && !e.currentTarget.contains(e.relatedTarget as Node | null)) add();
+        }}
+      >
         <input
           type="text"
           className="key-label"
@@ -210,7 +231,7 @@ export default function KeyList({
         <span className="help err-text">{addError}</span>
       ) : (
         <span className="help">
-          Keys are tried top to bottom. If a key is out of credits, invalid or rate-limited, the next key is used automatically.
+          Keys are saved as soon as they're added. Keys are tried top to bottom. If a key is out of credits, invalid or rate-limited, the next key is used automatically.
           You can paste several keys at once (one per line or comma-separated).
         </span>
       )}

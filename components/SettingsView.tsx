@@ -1,12 +1,56 @@
 'use client';
 
-import { useEffect, useState } from 'react';
-import type { OptionDef, Options, PublicProvider, PublicSettings, StopRule } from '@/lib/types';
-import { api, useToast } from './client';
-import KeyList, { type DraftKey, draftFromPublic } from './KeyList';
+import { useCallback, useEffect, useRef, useState } from 'react';
+import type { OptionDef, Options, PublicKey, PublicProvider, PublicSettings, StopRule } from '@/lib/types';
+import { api } from './client';
+import KeyList, { type DraftKey, type KeyChangeOpts, draftFromPublic, keyStatusFields } from './KeyList';
 
 /** Working copy of a provider (keys as editable drafts). */
 type Draft = Omit<PublicProvider, 'keys'> & { keys: DraftKey[] };
+
+/** How long to wait after the last keystroke before saving a text field. */
+const TYPING_DELAY = 800;
+
+type SaveStatus = 'idle' | 'pending' | 'saving' | 'saved' | 'error';
+
+interface Snapshot {
+  drafts: Draft[];
+  stopWhen: StopRule;
+  publicUrl: string;
+  rev: number;
+}
+
+function toBody({ drafts, stopWhen, publicUrl }: Snapshot) {
+  return {
+    general: { stopWhen, publicUrl },
+    providers: drafts.map((d) => ({
+      id: d.id,
+      enabled: d.enabled,
+      options: d.options,
+      keys: d.keys.map((k) => (k.id ? { id: k.id, label: k.label, enabled: k.enabled } : { label: k.label, enabled: k.enabled, apiKey: k.apiKey })),
+    })),
+  };
+}
+
+/**
+ * Fold a save response into the current drafts without discarding edits made while the save was in flight.
+ * The server returns each provider's keys in the order they were sent, so sent key i ↔ returned key i —
+ * that is how newly created keys pick up their database id.
+ */
+function mergeSaved(current: Draft[], sent: Draft[], saved: PublicSettings): Draft[] {
+  const fresh = new Map<string, PublicKey>();
+  for (const d of sent) {
+    const returned = saved.providers.find((p) => p.id === d.id)?.keys ?? [];
+    d.keys.forEach((k, i) => returned[i] && fresh.set(k.uid, returned[i]));
+  }
+  return current.map((d) => ({
+    ...d,
+    keys: d.keys.map((k) => {
+      const f = fresh.get(k.uid);
+      return f ? { ...k, ...keyStatusFields(f), id: f.id, preview: f.preview, apiKey: undefined } : k;
+    }),
+  }));
+}
 
 function OptionField({ def, value, onChange }: { def: OptionDef; value: Options[string]; onChange: (v: Options[string]) => void }) {
   if (def.type === 'boolean') {
@@ -36,30 +80,104 @@ function OptionField({ def, value, onChange }: { def: OptionDef; value: Options[
 }
 
 export default function SettingsView() {
-  const [toast, showToast] = useToast();
   const [data, setData] = useState<PublicSettings | null>(null);
   const [drafts, setDrafts] = useState<Draft[]>([]);
   const [stopWhen, setStopWhen] = useState<StopRule>('email_and_phone');
   const [publicUrl, setPublicUrl] = useState('');
-  const [dirty, setDirty] = useState(false);
-  const [saving, setSaving] = useState(false);
+  const [status, setStatus] = useState<SaveStatus>('idle');
   const [error, setError] = useState<string | null>(null);
 
-  function load(s: PublicSettings) {
-    setData(s);
-    setDrafts(s.providers.map((p) => ({ ...p, options: { ...p.options }, keys: p.keys.map(draftFromPublic) })));
-    setStopWhen(s.general.stopWhen);
-    setPublicUrl(s.general.publicUrl || '');
-    setDirty(false);
-  }
+  // Auto-save bookkeeping. `rev` bumps on every user edit; `savedRev` is the last rev the server accepted.
+  const [rev, setRev] = useState(0);
+  const savedRev = useRef(0);
+  const nextDelay = useRef(0);
+  const inFlight = useRef(false);
+  const timer = useRef<ReturnType<typeof setTimeout>>(undefined);
+  const timerPending = useRef(false);
+  const latest = useRef<Snapshot>({ drafts, stopWhen, publicUrl, rev });
+  latest.current = { drafts, stopWhen, publicUrl, rev };
 
   useEffect(() => {
-    api<PublicSettings>('/api/settings').then(load).catch((e) => setError(e.message));
+    api<PublicSettings>('/api/settings')
+      .then((s) => {
+        setData(s);
+        setDrafts(s.providers.map((p) => ({ ...p, options: { ...p.options }, keys: p.keys.map(draftFromPublic) })));
+        setStopWhen(s.general.stopWhen);
+        setPublicUrl(s.general.publicUrl || '');
+      })
+      .catch((e) => setError(e.message));
   }, []);
 
-  const update = (id: string, patch: Partial<Draft>, silent = false) => {
+  /** Save the latest state if it differs from what the server has. Saves never overlap. */
+  const flush = useCallback(async () => {
+    clearTimeout(timer.current);
+    timerPending.current = false;
+    if (inFlight.current) return; // picked up when the running save finishes
+    const snap = latest.current;
+    if (snap.rev === savedRev.current) return;
+
+    inFlight.current = true;
+    setStatus('saving');
+    let ok = false;
+    try {
+      const s = await api<PublicSettings>('/api/settings', { method: 'PUT', body: toBody(snap) });
+      ok = true;
+      savedRev.current = snap.rev;
+      setData(s);
+      setDrafts((cur) => mergeSaved(cur, snap.drafts, s));
+      setError(null);
+    } catch (e: any) {
+      setError(e.message);
+    } finally {
+      inFlight.current = false;
+    }
+
+    if (latest.current.rev !== snap.rev) {
+      // More edits arrived during the save: save them now unless a typing debounce is still running.
+      setStatus('pending');
+      if (!timerPending.current) void flush();
+    } else {
+      setStatus(ok ? 'saved' : 'error');
+    }
+  }, []);
+
+  // Schedule a save after each edit (immediately for clicks, debounced for typing).
+  useEffect(() => {
+    if (rev === 0) return;
+    clearTimeout(timer.current);
+    timerPending.current = true;
+    timer.current = setTimeout(() => {
+      timerPending.current = false;
+      void flush();
+    }, nextDelay.current);
+  }, [rev, flush]);
+
+  // Leaving the page: save what's pending on client-side navigation, warn before closing the tab.
+  useEffect(() => {
+    const onBeforeUnload = (e: BeforeUnloadEvent) => {
+      const typedKey = [...document.querySelectorAll<HTMLInputElement>('[data-pending-key]')].some((el) => el.value.trim());
+      if (latest.current.rev !== savedRev.current || inFlight.current || typedKey) {
+        void flush();
+        e.preventDefault();
+      }
+    };
+    addEventListener('beforeunload', onBeforeUnload);
+    return () => {
+      removeEventListener('beforeunload', onBeforeUnload);
+      if (latest.current.rev !== savedRev.current) void flush();
+    };
+  }, [flush]);
+
+  /** Record a user edit. `typing` edits wait for a pause before saving. */
+  const touch = (typing = false) => {
+    nextDelay.current = typing ? TYPING_DELAY : 0;
+    setStatus('pending');
+    setRev((r) => r + 1);
+  };
+
+  const update = (id: string, patch: Partial<Draft>, opts: KeyChangeOpts = {}) => {
     setDrafts((ds) => ds.map((d) => (d.id === id ? { ...d, ...patch } : d)));
-    if (!silent) setDirty(true);
+    if (!opts.silent) touch(opts.typing);
   };
 
   const move = (i: number, dir: -1 | 1) => {
@@ -68,46 +186,14 @@ export default function SettingsView() {
       [next[i], next[i + dir]] = [next[i + dir], next[i]];
       return next;
     });
-    setDirty(true);
+    touch();
   };
-
-  async function save() {
-    // A key typed into "Add key" but never added would silently be lost — stop and say so.
-    const pending = [...document.querySelectorAll<HTMLInputElement>('[data-pending-key]')].find((el) => el.value.trim());
-    if (pending) {
-      const name = drafts.find((d) => d.id === pending.dataset.pendingKey)?.name;
-      setError(`You typed a ${name} key but didn't click "Add key".`);
-      pending.focus();
-      return;
-    }
-    setSaving(true);
-    setError(null);
-    try {
-      const s = await api<PublicSettings>('/api/settings', {
-        method: 'PUT',
-        body: {
-          general: { stopWhen, publicUrl },
-          providers: drafts.map((d) => ({
-            id: d.id,
-            enabled: d.enabled,
-            options: d.options,
-            keys: d.keys.map((k) => (k.id ? { id: k.id, label: k.label, enabled: k.enabled } : { label: k.label, enabled: k.enabled, apiKey: k.apiKey })),
-          })),
-        },
-      });
-      load(s);
-      showToast('Settings saved');
-    } catch (e: any) {
-      setError(e.message);
-    } finally {
-      setSaving(false);
-    }
-  }
 
   if (!data) return error ? <p className="error">{error}</p> : <p className="muted">Loading…</p>;
 
   return (
-    <>
+    // Leaving a field saves right away instead of waiting for the typing debounce.
+    <div onBlur={() => timerPending.current && void flush()}>
       <div className="card">
         <h2>Search order</h2>
         <p className="muted">
@@ -120,7 +206,7 @@ export default function SettingsView() {
             value={stopWhen}
             onChange={(e) => {
               setStopWhen(e.target.value as StopRule);
-              setDirty(true);
+              touch();
             }}
           >
             {Object.entries(data.stopRules).map(([k, label]) => (
@@ -136,7 +222,7 @@ export default function SettingsView() {
             placeholder={data.publicUrl ? `Auto-detected: ${data.publicUrl}` : 'https://your-app.vercel.app'}
             onChange={(e) => {
               setPublicUrl(e.target.value);
-              setDirty(true);
+              touch(true);
             }}
           />
           <span className="help">
@@ -175,7 +261,7 @@ export default function SettingsView() {
             keyHelp={d.keyHelp}
             canCheckCredits={d.canCheckCredits}
             keys={d.keys}
-            onChange={(keys, opts) => update(d.id, { keys }, opts?.silent)}
+            onChange={(keys, opts) => update(d.id, { keys }, opts)}
           />
 
           {d.optionDefs.map((def) => (
@@ -183,20 +269,27 @@ export default function SettingsView() {
               key={def.key}
               def={def}
               value={d.options[def.key]}
-              onChange={(v) => update(d.id, { options: { ...d.options, [def.key]: v } })}
+              onChange={(v) => update(d.id, { options: { ...d.options, [def.key]: v } }, { typing: def.type !== 'boolean' })}
             />
           ))}
         </div>
       ))}
 
-      {error && <p className="error">{error}</p>}
-      <div className="save-bar">
-        <span className="muted">{dirty ? 'Unsaved changes' : ''}</span>
-        <button className="btn primary" onClick={() => save()} disabled={saving}>
-          {saving ? 'Saving…' : 'Save settings'}
-        </button>
+      {error && <p className="error">Couldn't save: {error}</p>}
+      <div className={`autosave ${status}`} role="status" aria-live="polite">
+        {status === 'pending' || status === 'saving' ? (
+          'Saving…'
+        ) : status === 'saved' ? (
+          '✓ All changes saved'
+        ) : status === 'error' ? (
+          <>
+            Not saved{' '}
+            <button className="btn small" onClick={() => void flush()}>Retry</button>
+          </>
+        ) : (
+          'Changes save automatically'
+        )}
       </div>
-      {toast}
-    </>
+    </div>
   );
 }
