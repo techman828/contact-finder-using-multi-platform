@@ -6,14 +6,15 @@
  *   lookup({ linkedinUrl, apiKey, options, need, callbackUrl })
  *       -> ProviderResult, or { waiting: true } if the answer will be POSTed to callbackUrl later
  *   parseCallback(body, ctx)  (optional, webhook-based APIs; served at /api/callbacks/<id>/<token>)
- *   sharedWebhook        (optional, for APIs with one webhook URL set in their dashboard; served at /api/webhooks/<id>)
  *   credits(apiKey)      (optional, powers the "Check credits" button)
  * then add it to the list below. API keys (any number per provider) are managed on the Settings page.
  */
 import type { Provider } from '../types';
 import signalhire from './signalhire';
 import prospeo from './prospeo';
-import welink from './welink';
+import hunter from './hunter';
+import findymail from './findymail';
+import apify from './apify';
 
-export const providers: Provider[] = [signalhire, prospeo, welink];
+export const providers: Provider[] = [signalhire, prospeo, findymail, hunter, apify];
 export const providerById: Record<string, Provider> = Object.fromEntries(providers.map((p) => [p.id, p]));

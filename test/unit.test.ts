@@ -2,7 +2,9 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { normalizeLinkedinUrl } from '@/lib/linkedin';
 import prospeo from '@/lib/providers/prospeo';
 import signalhire from '@/lib/providers/signalhire';
-import welink, { parseCredentials } from '@/lib/providers/welink';
+import apify, { buildInput, parseItems } from '@/lib/providers/apify';
+import findymail from '@/lib/providers/findymail';
+import hunter from '@/lib/providers/hunter';
 import type { CallbackContext, ProviderResult } from '@/lib/types';
 import { mergeResults } from '@/lib/waterfall';
 
@@ -143,93 +145,157 @@ describe('prospeo', () => {
   });
 });
 
-describe('welink', () => {
-  const KEY = 'AK:SECRET';
-  const wl = { ...base, apiKey: KEY, linkedinUrl: 'https://www.linkedin.com/in/jane', callbackUrl: 'https://x.app/cb' };
-  const profile = (extra: object = {}) => ({
-    status: 'SUCCESS',
-    request_id: 'r1',
-    result: { first_name: 'Jane', last_name: 'Doe', headline: 'CTO', company: 'Acme', profile_id: 'ACo1', is_connected: true, email: '', phone: null, ...extra },
-  });
-  const ctxFor = (previous: unknown, extra: Partial<CallbackContext> = {}): CallbackContext => ({
-    ...cbCtx, apiKey: KEY, previous, ...extra,
+describe('hunter', () => {
+  const li = { ...base, linkedinUrl: 'https://www.linkedin.com/in/jane-doe' };
+  const found = { data: { first_name: 'Jane', last_name: 'Doe', email: 'jane@acme.com', score: 97, position: 'CTO', company: 'Acme', phone_number: null, verification: { status: 'valid' } } };
+
+  it('finds by LinkedIn handle with the key in a header', async () => {
+    const calls = mockFetch(() => json(200, found));
+    const r = (await hunter.lookup(li)) as ProviderResult;
+    const u = new URL(calls[0].url);
+    expect(u.pathname).toBe('/v2/email-finder');
+    expect(u.searchParams.get('linkedin_handle')).toBe('jane-doe');
+    expect(u.searchParams.has('api_key')).toBe(false);
+    expect((calls[0].headers as any)['X-API-KEY']).toBe('K');
+    expect(r).toMatchObject({ found: true, person: { fullName: 'Jane Doe', headline: 'CTO', company: 'Acme' } });
+    expect(r.emails).toEqual([{ value: 'jane@acme.com', type: 'work', verified: true, confidence: 97 }]);
   });
 
-  it('parses KEY:SECRET[:ACCOUNT]', () => {
-    expect(parseCredentials('a:b')).toEqual({ apiKey: 'a', apiSecret: 'b', accountId: null });
-    expect(parseCredentials('a:b:acc')).toEqual({ apiKey: 'a', apiSecret: 'b', accountId: 'acc' });
-    expect(() => parseCredentials('only-key')).toThrow(/API_KEY:API_SECRET/);
+  it('skips when an email is known, and handles no result', async () => {
+    const calls = mockFetch(() => json(200, { data: { email: null } }));
+    expect(await hunter.lookup({ ...li, options: { skipWhenEmailFound: true }, need: { email: false, phone: true } })).toMatchObject({ found: false, message: expect.stringMatching(/Skipped/) });
+    expect(calls).toHaveLength(0);
+    expect(await hunter.lookup(li)).toMatchObject({ found: false });
+    mockFetch(() => json(404, { errors: [{ id: 'not_found', code: 404 }] }));
+    expect(await hunter.lookup(li)).toMatchObject({ found: false });
   });
 
-  it('needs a public URL', async () => {
-    await expect(welink.lookup({ ...wl, callbackUrl: null })).rejects.toMatchObject({ code: 'NO_PUBLIC_URL' });
+  it('drops unverified emails when asked', async () => {
+    mockFetch(() => json(200, { data: { ...found.data, verification: { status: 'accept_all' } } }));
+    const r = (await hunter.lookup({ ...li, options: { onlyValid: true } })) as ProviderResult;
+    expect(r).toMatchObject({ found: false, message: expect.stringMatching(/accept_all/) });
   });
 
-  it('two stages: profile details, then contact details for a 1st-degree connection', async () => {
+  it('maps errors and reads credits', async () => {
+    mockFetch(() => json(401, { errors: [{ id: 'authentication_failed', code: 401, details: 'No user found' }] }));
+    await expect(hunter.lookup(li)).rejects.toMatchObject({ code: 'INVALID_API_KEY' });
+    mockFetch(() => json(429, { errors: [{ id: 'too_many_requests', code: 429, details: 'Too many requests' }] }));
+    await expect(hunter.lookup(li)).rejects.toMatchObject({ code: 'RATE_LIMITED' });
+    mockFetch(() => json(429, { errors: [{ id: 'usage_exceeded', code: 429 }] }));
+    await expect(hunter.lookup(li)).rejects.toMatchObject({ code: 'NO_CREDITS' });
+    mockFetch(() => json(200, { data: { plan_name: 'Starter', reset_date: '2026-12-01', requests: { credits: { used: 120, available: 500 } } } }));
+    expect(await hunter.credits!('K')).toEqual({ credits: 380, plan: 'Starter, resets 2026-12-01' });
+  });
+});
+
+describe('findymail', () => {
+  const li = { ...base, linkedinUrl: 'https://www.linkedin.com/in/jane', options: { findPhone: true } };
+
+  it('finds email, then phone when still needed', async () => {
     const calls = mockFetch((url) =>
-      url.endsWith('/get_all_ln_accounts') ? json(200, [{ accountId: 'ACC', email: 'me@x.io' }])
-      : url.endsWith('/get_profile_details') ? json(200, { requestId: 'r1' })
-      : json(200, { requestId: 'r2' })
+      url.endsWith('/business-profile') ? json(200, { contact: { name: 'Jane Doe', email: 'jane@acme.com', domain: 'acme.com' } }) : json(200, { phone: '+14155550100', line_type: 'Mobile' })
     );
-    const w = await welink.lookup(wl);
-    expect(w).toMatchObject({ waiting: true, requestId: 'r1' });
-    expect(calls[1].body).toEqual({ accountId: 'ACC', profile_url: wl.linkedinUrl });
-    expect((calls[1].headers as any)['x-api-key']).toBe('AK');
-    expect((calls[1].headers as any)['x-api-secret']).toBe('SECRET');
-
-    const w2 = await welink.parseCallback!(profile(), ctxFor((w as any).raw));
-    expect(w2).toMatchObject({ waiting: true, requestId: 'r2' });
-    expect(calls.at(-1)!.body).toEqual({ accountId: 'ACC', profile_id: 'ACo1' });
-
-    const contact = { status: 'SUCCESS', requestId: 'r2', result: { emailAddress: 'jane@gmail.com', phoneNumbers: [{ number: '+1 415 555 0100', type: 'MOBILE' }] } };
-    const r = (await welink.parseCallback!(contact, ctxFor((w2 as any).raw))) as ProviderResult;
-    expect(r.found).toBe(true);
-    expect(r.person).toMatchObject({ fullName: 'Jane Doe', headline: 'CTO', company: 'Acme' });
-    expect(r.emails.map((e) => e.value)).toEqual(['jane@gmail.com']);
-    expect(r.phones).toEqual([{ value: '+1 415 555 0100', type: 'mobile', verified: false, confidence: null }]);
+    const r = (await findymail.lookup(li)) as ProviderResult;
+    expect(calls.map((c) => c.url)).toEqual(['https://app.findymail.com/api/search/business-profile', 'https://app.findymail.com/api/search/phone']);
+    expect(calls[0].body).toEqual({ linkedin_url: li.linkedinUrl });
+    expect((calls[0].headers as any).Authorization).toBe('Bearer K');
+    expect(r).toMatchObject({ found: true, person: { fullName: 'Jane Doe', company: 'acme.com' } });
+    expect(r.emails.map((e) => e.value)).toEqual(['jane@acme.com']);
+    expect(r.phones).toEqual([{ value: '+14155550100', type: 'mobile', verified: false, confidence: null }]);
   });
 
-  it('skips contact details for non-connections and when the email is already in the profile', async () => {
-    const calls = mockFetch(() => json(200, { requestId: 'x' }));
-    const prev = { _welink: { stage: 'profile', accountId: 'ACC', requestId: 'r1' } };
-    const r = (await welink.parseCallback!(profile({ is_connected: false }), ctxFor(prev))) as ProviderResult;
-    expect(r).toMatchObject({ found: false, message: expect.stringMatching(/1st-degree/) });
-
-    const r2 = (await welink.parseCallback!(profile({ email: 'jane@acme.com' }), ctxFor(prev, { need: { email: true, phone: false } }))) as ProviderResult;
-    expect(r2.emails[0].value).toBe('jane@acme.com');
-    expect(calls).toHaveLength(0);
-
-    // Past the wait time: no follow-up request, answer with what we have.
-    const r3 = await welink.parseCallback!(profile(), ctxFor(prev, { final: true }));
-    expect(r3).toMatchObject({ found: false });
-    expect(calls).toHaveLength(0);
+  it('does not pay for a phone that is already known', async () => {
+    const calls = mockFetch(() => json(200, { contact: null }));
+    expect(await findymail.lookup({ ...li, need: { email: true, phone: false } })).toMatchObject({ found: false });
+    expect(calls).toHaveLength(1);
   });
 
-  it('maps failures', async () => {
-    const prev = { _welink: { stage: 'profile', accountId: 'ACC', requestId: 'r1' } };
-    expect(await welink.parseCallback!({ status: 'PROFILE_NOT_FOUND', request_id: 'r1' }, ctxFor(prev))).toMatchObject({ found: false });
-    await expect(welink.parseCallback!({ status: 'FAILED', error: 'SKIPPED_INACTIVE' }, ctxFor(prev))).rejects.toMatchObject({ code: 'ACCOUNT_DISABLED' });
-    const contactPrev = { profile: profile(), _welink: { stage: 'contact', accountId: 'ACC', requestId: 'r2', profile: profile().result } };
-    expect(await welink.parseCallback!({ status: 'CONTACT_INFO_FETCH_FAILED' }, ctxFor(contactPrev))).toMatchObject({ found: false, person: { fullName: 'Jane Doe' } });
-
-    mockFetch(() => json(401, { status: 'UNAUTHORIZED' }));
-    await expect(welink.lookup({ ...wl, apiKey: 'AK:SECRET:ACC' })).rejects.toMatchObject({ code: 'INVALID_API_KEY' });
-  });
-
-  it('verifies the webhook signature', async () => {
-    const { createHmac } = await import('node:crypto');
-    const data = { status: 'SUCCESS', request_id: 'r1', result: { a: 1 } };
-    const hash = createHmac('sha256', 's3cret').update(JSON.stringify(data)).digest('hex');
-    const hook = welink.sharedWebhook!;
-    expect(hook.requestId({ ...data, hash })).toBe('r1');
-    expect(hook.verify!({ ...data, hash }, { webhookSecret: 's3cret' })).toBe(true);
-    expect(hook.verify!({ ...data, hash }, { webhookSecret: 'wrong' })).toBe(false);
-    expect(hook.verify!(data, { webhookSecret: 's3cret' })).toBe(false);
-    expect(hook.verify!(data, { webhookSecret: '' })).toBe(true);
+  it('keeps the email when the phone lookup fails, and maps errors', async () => {
+    mockFetch((url) => (url.endsWith('/business-profile') ? json(200, { contact: { email: 'jane@acme.com' } }) : json(402, { error: 'Not enough credits' })));
+    expect(await findymail.lookup(li)).toMatchObject({ found: true, message: expect.stringMatching(/Phone lookup failed/) });
+    mockFetch(() => json(402, { error: 'Not enough credits' }));
+    await expect(findymail.lookup(li)).rejects.toMatchObject({ code: 'NO_CREDITS' });
+    mockFetch(() => json(423, { error: 'Subscription is paused' }));
+    await expect(findymail.lookup(li)).rejects.toMatchObject({ code: 'ACCOUNT_DISABLED' });
+    mockFetch(() => json(401, { message: 'Unauthenticated.' }));
+    await expect(findymail.lookup(li)).rejects.toMatchObject({ code: 'INVALID_API_KEY' });
   });
 
   it('reads credits', async () => {
-    mockFetch(() => json(200, { success: true, data: { availableCredits: 95, totalCredits: 100 } }));
-    expect(await welink.credits!(KEY)).toEqual({ credits: 95, plan: null });
+    mockFetch(() => json(200, { email: 'me@x.io', credits: 150, has_capacity: null, verifier_credits: 100 }));
+    expect(await findymail.credits!('K')).toEqual({ credits: 150, plan: null });
+    mockFetch(() => json(200, { credits: 0, has_capacity: true }));
+    expect(await findymail.credits!('K')).toEqual({ credits: null, plan: 'usage-based plan' });
+  });
+});
+
+describe('apify', () => {
+  const li = { ...base, linkedinUrl: 'https://www.linkedin.com/in/jane', options: { actorId: 'dev_fusion/linkedin-profile-scraper', timeoutSec: 120 } };
+  const item = {
+    linkedinUrl: 'https://www.linkedin.com/in/jane', fullName: 'Jane Doe', headline: 'CTO at Acme', companyName: 'Acme',
+    jobLocation: 'Berlin', email: 'jane@acme.com', mobileNumber: '+49 151 0000000',
+  };
+
+  it('builds the input from the template', () => {
+    expect(buildInput(undefined, 'https://www.linkedin.com/in/j"x')).toEqual({ profileUrls: ['https://www.linkedin.com/in/j"x'] });
+    expect(buildInput('{"username": "{{slug}}", "includeEmail": true}', 'https://www.linkedin.com/in/jane')).toEqual({ username: 'jane', includeEmail: true });
+    expect(() => buildInput('{nope', 'u')).toThrow(/not valid JSON/);
+  });
+
+  it('parses common output shapes', () => {
+    const r = parseItems([item]);
+    expect(r).toMatchObject({ found: true, person: { fullName: 'Jane Doe', headline: 'CTO at Acme', company: 'Acme', location: 'Berlin' } });
+    expect(r.emails).toEqual([{ value: 'jane@acme.com', type: null, verified: false, confidence: null }]);
+    expect(r.phones).toEqual([{ value: '+49 151 0000000', type: 'mobile', verified: false, confidence: null }]);
+
+    const r2 = parseItems([{ firstName: 'J', lastName: 'D', emails: [{ email: 'a@b.co' }, 'a@b.co', 'not-an-email'], phoneNumbers: [{ number: '+1 415 555 0100', type: 'WORK' }] }]);
+    expect(r2.emails.map((e) => e.value)).toEqual(['a@b.co']);
+    expect(r2.phones).toEqual([{ value: '+1 415 555 0100', type: 'work', verified: false, confidence: null }]);
+    expect(r2.person?.fullName).toBe('J D');
+
+    expect(parseItems([{ inputUrl: 'u', succeeded: false, error: 'Profile is private' }])).toMatchObject({ found: false, message: expect.stringMatching(/private/) });
+    expect(parseItems([])).toMatchObject({ found: false });
+  });
+
+  it('sync mode without a public URL', async () => {
+    const calls = mockFetch(() => json(201, [item]));
+    const r = await apify.lookup(li);
+    const u = new URL(calls[0].url);
+    expect(u.pathname).toBe('/v2/acts/dev_fusion~linkedin-profile-scraper/run-sync-get-dataset-items');
+    expect(u.searchParams.get('timeout')).toBe('120');
+    expect(u.searchParams.get('maxItems')).toBe('1');
+    expect(calls[0].body).toEqual({ profileUrls: [li.linkedinUrl] });
+    expect((calls[0].headers as any).Authorization).toBe('Bearer K');
+    expect(r).toMatchObject({ found: true });
+  });
+
+  it('async run with an ad-hoc webhook, then reads the dataset', async () => {
+    const calls = mockFetch((url) =>
+      url.includes('/runs?') ? json(201, { data: { id: 'run1', status: 'READY', defaultDatasetId: 'ds1' } }) : json(200, [item])
+    );
+    const w = await apify.lookup({ ...li, callbackUrl: 'https://x.app/cb' });
+    expect(w).toMatchObject({ waiting: true, raw: { runId: 'run1', datasetId: 'ds1' } });
+    const hooks = JSON.parse(Buffer.from(new URL(calls[0].url).searchParams.get('webhooks')!, 'base64').toString());
+    expect(hooks[0]).toMatchObject({ requestUrl: 'https://x.app/cb', eventTypes: expect.arrayContaining(['ACTOR.RUN.SUCCEEDED', 'ACTOR.RUN.FAILED']) });
+
+    const r = (await apify.parseCallback!({ eventType: 'ACTOR.RUN.SUCCEEDED', resource: { id: 'run1', defaultDatasetId: 'other' } }, { ...cbCtx, previous: (w as any).raw })) as ProviderResult;
+    expect(calls.at(-1)!.url).toMatch(/\/v2\/datasets\/ds1\/items\?/);
+    expect(r.emails[0].value).toBe('jane@acme.com');
+
+    await expect(apify.parseCallback!({ eventType: 'ACTOR.RUN.TIMED_OUT', resource: {} }, cbCtx)).rejects.toMatchObject({ code: 'TIMEOUT' });
+    await expect(apify.parseCallback!({ eventType: 'ACTOR.RUN.FAILED', resource: { statusMessage: 'boom' } }, cbCtx)).rejects.toMatchObject({ code: 'ACTOR_FAILED' });
+  });
+
+  it('maps errors and reads usage', async () => {
+    mockFetch(() => json(401, { error: { type: 'invalid-token', message: 'Authentication token is not valid.' } }));
+    await expect(apify.lookup(li)).rejects.toMatchObject({ code: 'INVALID_API_KEY' });
+    mockFetch(() => json(403, { error: { type: 'not-enough-usage-to-run-paid-actor', message: 'Not enough usage' } }));
+    await expect(apify.lookup(li)).rejects.toMatchObject({ code: 'NO_CREDITS' });
+    mockFetch(() => json(404, { error: { type: 'record-not-found', message: 'Actor was not found' } }));
+    await expect(apify.lookup(li)).rejects.toMatchObject({ code: 'ACTOR_NOT_FOUND' });
+    mockFetch(() => json(408, { error: { type: 'run-timeout-exceeded', message: 'timeout' } }));
+    await expect(apify.lookup(li)).rejects.toMatchObject({ code: 'TIMEOUT' });
+    mockFetch(() => json(200, { data: { limits: { maxMonthlyUsageUsd: 5 }, current: { monthlyUsageUsd: 4.5 } } }));
+    expect(await apify.credits!('K')).toEqual({ credits: 1, plan: '$0.50 of $5 monthly usage left' });
   });
 });

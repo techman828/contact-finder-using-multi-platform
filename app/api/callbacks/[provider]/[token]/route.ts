@@ -5,7 +5,7 @@ import { advance, handleCallback } from '@/lib/waterfall';
 export const maxDuration = 300;
 
 /**
- * Webhook endpoint for providers that deliver results asynchronously (SignalHire waterfall mode).
+ * Webhook endpoint for providers that deliver results asynchronously (SignalHire waterfall mode, Apify Actor runs).
  * Must answer 200 quickly; the rest of the waterfall continues after the response.
  */
 export const POST = handle(async (req: Request, { params }: { params: Promise<{ provider: string; token: string }> }) => {

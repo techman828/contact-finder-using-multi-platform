@@ -7,8 +7,6 @@
  *   advance(searchId)           claims the next 'pending' step (row-locked), calls the provider, repeats.
  *                               If a provider answers via webhook the step becomes 'waiting' and advance stops.
  *   POST /api/callbacks/...     handleCallback() stores the result, then after(advance) continues the chain.
- *   POST /api/webhooks/<id>     handleWebhook(): same, for providers with one dashboard-configured webhook URL;
- *                               the delivery is matched to the step by the provider's request id (external_id).
  *   GET  /api/searches/:id      reconcile() times out overdue 'waiting' steps / interrupted 'running' steps
  *                               and resumes searches that stalled, so nothing hangs forever.
  */
@@ -234,13 +232,11 @@ async function runStep(sql: Sql, claim: Claim, cfg: { options: Record<string, an
 
       if ('waiting' in r) {
         if (!callbackUrl) throw new Error(`${provider.name} wants a callback but none was offered`);
-        if (provider.sharedWebhook && !r.requestId) throw new Error(`${provider.name} returned no request id to match its webhook to`);
         const timeoutSec = provider.callbackTimeoutSec?.(cfg.options) ?? 120;
         const updated = await sql`
           UPDATE provider_results SET
             status = 'waiting', message = ${withNotes(r.message)}, raw = ${jsonb(r.raw)}::jsonb,
             credits_left = ${r.creditsLeft ?? null}, api_key_id = ${key.id}, api_key_label = ${key.label},
-            external_id = ${r.requestId ?? null},
             deadline_at = now() + make_interval(secs => ${timeoutSec})
           WHERE id = ${claim.stepId} AND status = 'running' RETURNING id`;
         if (!updated.length) {
@@ -302,35 +298,6 @@ export async function handleCallback(providerId: string, token: string, body: un
   return applyCallback(sql, provider, step, body);
 }
 
-/**
- * Delivery to a provider's shared webhook URL (/api/webhooks/<provider>). `http` is the status to answer with.
- * Deliveries that match no step (other event types, test pings, duplicates of an earlier stage) get 200 so the
- * provider doesn't keep retrying them.
- */
-export async function handleWebhook(providerId: string, body: unknown): Promise<{ http: number; resume?: number }> {
-  const provider = providerById[providerId];
-  const hook = provider?.sharedWebhook;
-  if (!hook || !provider.parseCallback) return { http: 404 };
-
-  if (hook.verify) {
-    const cfg = (await getProviderConfigs()).find((c) => c.id === providerId);
-    if (!hook.verify(body, cfg?.options ?? {})) {
-      console.warn(`[webhook ${providerId}] rejected a delivery with an invalid signature — check the webhook secret in Settings`);
-      return { http: 401 };
-    }
-  }
-
-  const requestId = hook.requestId(body);
-  if (!requestId) return { http: 200 };
-  const sql = await db();
-  const [step] = (await sql`
-    SELECT id, search_id, status, started_at, api_key_id, raw FROM provider_results
-    WHERE provider = ${providerId} AND external_id = ${requestId}`) as unknown as CallbackStep[];
-  if (!step) return { http: 200 };
-  const r = await applyCallback(sql, provider, step, body);
-  return { http: 200, resume: r.resume };
-}
-
 async function callbackContext(sql: Sql, provider: Provider, step: CallbackStep): Promise<CallbackContext> {
   const [s] = await sql`SELECT linkedin_url, emails, phones FROM searches WHERE id = ${step.search_id}`;
   const key = step.api_key_id ? await getKey(step.api_key_id) : null;
@@ -361,7 +328,7 @@ async function applyCallback(sql: Sql, provider: Provider, step: CallbackStep, b
       const timeoutSec = provider.callbackTimeoutSec?.(ctx.options) ?? 120;
       await sql`
         UPDATE provider_results SET
-          message = ${r.message ?? null}, raw = ${jsonb(r.raw)}::jsonb, external_id = ${r.requestId ?? null},
+          message = ${r.message ?? null}, raw = ${jsonb(r.raw)}::jsonb,
           credits_left = COALESCE(${r.creditsLeft ?? null}::int, credits_left),
           deadline_at = now() + make_interval(secs => ${timeoutSec})
         WHERE id = ${step.id} AND status = 'waiting'`;

@@ -142,7 +142,7 @@ export default function SettingsView() {
           <span className="help">
             {data.publicUrl
               ? `Callbacks go to ${data.publicUrl}. Leave empty to keep the auto-detected URL.`
-              : 'No public URL detected (running locally?) — SignalHire will use sync mode. On Vercel this is detected automatically.'}
+              : 'No public URL detected (running locally?) — SignalHire and Apify will use sync mode. On Vercel this is detected automatically.'}
           </span>
         </label>
       </div>
@@ -177,18 +177,6 @@ export default function SettingsView() {
             keys={d.keys}
             onChange={(keys, opts) => update(d.id, { keys }, opts?.silent)}
           />
-
-          {d.webhook && (
-            <div className="field">
-              <span className="label">Webhook URL</span>
-              {d.webhook.url ? (
-                <code className="webhook-url">{d.webhook.url}</code>
-              ) : (
-                <span className="hint">{d.name} sends results by webhook. Set a public app URL above first; it can&apos;t reach localhost.</span>
-              )}
-              <span className="help">{d.webhook.help}</span>
-            </div>
-          )}
 
           {d.optionDefs.map((def) => (
             <OptionField

@@ -1,6 +1,6 @@
 # Contact Finder
 
-A Next.js app for Vercel. Paste a LinkedIn profile URL and get emails and phone numbers. Providers are tried in order (a "waterfall"): SignalHire first, then Prospeo, then We-Link, and so on. It stops once it has what you need. Every search is saved to history in Postgres.
+A Next.js app for Vercel. Paste a LinkedIn profile URL and get emails and phone numbers. Providers are tried in order (a "waterfall"): by default SignalHire, Prospeo, Findymail, Hunter.io, then Apify (reorder them in Settings). It stops once it has what you need. Every search is saved to history in Postgres.
 
 ## Deploy to Vercel
 
@@ -8,9 +8,9 @@ A Next.js app for Vercel. Paste a LinkedIn profile URL and get emails and phone 
 2. Add a Postgres database. In the Vercel dashboard, go to **Storage → Create → Neon**, or use Supabase or any other Postgres. This sets `DATABASE_URL` / `POSTGRES_URL`. Use the **transaction-mode pooled** connection string (Supabase: the *Transaction pooler* URL on port `6543`, not the session pooler on `5432`, which runs out of clients with `EMAXCONNSESSION`). Tables are created automatically on the first request.
 3. Deploy, open **Settings**, add your API keys (as many per platform as you like), click **Check all**, then **Save settings**.
 
-SignalHire's full waterfall mode works on Vercel without extra setup. The app detects your production domain (`VERCEL_PROJECT_PRODUCTION_URL`) and SignalHire posts results back to `/api/callbacks/signalhire/<token>`. To use a custom domain, set `APP_URL` or fill in *Settings → Public app URL*.
+SignalHire's full waterfall mode and Apify's async runs work on Vercel without extra setup. The app detects your production domain (`VERCEL_PROJECT_PRODUCTION_URL`), and SignalHire and Apify post results back to `/api/callbacks/<provider>/<token>`. To use a custom domain, set `APP_URL` or fill in *Settings → Public app URL*.
 
-> ⚠️ **There is no login.** Anyone who has the URL can run searches on your credits, read the search history, and change the settings (including adding or removing keys). Saved keys are never sent back to the browser; only the last 4 characters are shown. Keep the URL private. If you need protection later, the simplest options are Vercel's *Password Protection* or a small single-password middleware. If you protect the production domain, SignalHire callbacks will be blocked. Use Vercel's *Protection Bypass for Automation* and add the bypass token to the public app URL.
+> ⚠️ **There is no login.** Anyone who has the URL can run searches on your credits, read the search history, and change the settings (including adding or removing keys). Saved keys are never sent back to the browser; only the last 4 characters are shown. Keep the URL private. If you need protection later, the simplest options are Vercel's *Password Protection* or a small single-password middleware. If you protect the production domain, SignalHire and Apify callbacks will be blocked. Use Vercel's *Protection Bypass for Automation* and add the bypass token to the public app URL.
 
 ## Run locally
 
@@ -21,7 +21,7 @@ npm install
 npm run dev                    # http://localhost:3000
 ```
 
-Locally there's no public URL, so SignalHire automatically uses **sync mode**. That's instant but only searches SignalHire's own database. To test waterfall mode locally, run a tunnel (e.g. `ngrok http 3000`) and paste its URL into *Settings → Public app URL*.
+Locally there's no public URL, so SignalHire and Apify automatically use **sync mode**. For SignalHire that's instant but only searches its own database. For Apify the request waits for the Actor run (up to 240s). To test waterfall mode locally, run a tunnel (e.g. `ngrok http 3000`) and paste its URL into *Settings → Public app URL*.
 
 ## How a search works (serverless design)
 
@@ -45,30 +45,31 @@ GET  /api/searches/:id        UI polls every 1.5s; also times out overdue callba
 
 ## Provider notes
 
-| | SignalHire | Prospeo | We-Link |
-|---|---|---|---|
-| Endpoint | `POST https://www.signalhire.com/api/v1/candidate/search` | `POST https://api.prospeo.io/enrich-person` | `POST https://api.we-link.ai/api/v1/get_profile_details`, then `…/get_profile_contact_details` |
-| Auth header | `apikey` | `X-KEY` | `x-api-key` + `x-api-secret` (key entered as `API_KEY:API_SECRET[:ACCOUNT_ID]`) |
-| Mode | Waterfall via callback (public URL), otherwise sync (`withoutWaterfall`) | Synchronous | Async, one webhook URL set in the We-Link dashboard (needs a public URL) |
-| Cost | 1 credit per matched profile | Email: 1 credit. Mobile: 10 credits. No match: free. Same person again within 90 days: free | 5 credits per call. Contact info is only requested for 1st-degree connections, so a lookup costs 5–10 |
-| Credits check | `GET /api/v1/credits` | `GET /account-information` | `POST /api/v1/company_usage` |
-| Rate limit | 600 profiles/min (trial: 5/min) | Per plan (HTTP 429 → automatic backoff) | 100 requests/hour per LinkedIn account; results can take minutes |
+| | SignalHire | Prospeo | Findymail | Hunter.io | Apify |
+|---|---|---|---|---|---|
+| Endpoint | `POST https://www.signalhire.com/api/v1/candidate/search` | `POST https://api.prospeo.io/enrich-person` | `POST https://app.findymail.com/api/search/business-profile`, then `…/search/phone` | `GET https://api.hunter.io/v2/email-finder?linkedin_handle=…` | `POST https://api.apify.com/v2/acts/<actor>/runs` (or `…/run-sync-get-dataset-items`) |
+| Auth header | `apikey` | `X-KEY` | `Authorization: Bearer` | `X-API-KEY` | `Authorization: Bearer` |
+| Mode | Waterfall via callback (public URL), otherwise sync (`withoutWaterfall`) | Synchronous | Synchronous | Synchronous (retries while Hunter answers 202) | Async run with an ad-hoc webhook (public URL), otherwise sync (max 240s) |
+| Finds | Email + phone | Email + mobile | Email + phone (US only, none for EU citizens) | Work email (phone rarely) | Whatever the Actor returns: the default Actor gives email + mobile |
+| Cost | 1 credit per matched profile | Email: 1 credit. Mobile: 10 credits. No match: free. Same person again within 90 days: free | Email: 1 credit, phone: 10 credits, only when found. Phone is only requested if none was found yet | 1 credit, only when an email is found. Skipped by default once an email is found | Actor price. Default Actor: about $10 per 1,000 profiles |
+| Credits check | `GET /api/v1/credits` | `GET /account-information` | `GET /api/credits` | `GET /v2/account` | `GET /v2/users/me/limits` (shown as USD left this month) |
+| Rate limit | 600 profiles/min (trial: 5/min) | Per plan (HTTP 429 → automatic backoff) | Concurrent requests per plan (429 → next key) | 15 req/s, 500 req/min | Per plan; concurrent runs limit |
 
-### We-Link setup
+### Apify setup
 
-We-Link isn't a contact database. It reads LinkedIn through a LinkedIn account you connect to We-Link, so it only finds the email (and phone, if listed) that the person shows in their LinkedIn *Contact info*. LinkedIn shows that to **1st-degree connections** of the connected account only. Keep it last in the waterfall.
+Apify isn't a contact database. It runs an *Actor* (a scraper) from the Apify Store. The default is [`dev_fusion/linkedin-profile-scraper`](https://apify.com/dev_fusion/linkedin-profile-scraper), which needs no LinkedIn cookies and returns `email` and `mobileNumber`. Mobile numbers and API runs need a paid Apify plan for that Actor.
 
-1. In We-Link, connect a LinkedIn account and create an API key (*Settings → Security*).
-2. In this app's *Settings → We-Link*, add the key as `API_KEY:API_SECRET`. Optionally fill in the `accountId`; if it's empty, the first connected account is used.
-3. In We-Link → *Webhooks*, create a webhook with the URL shown under *We-Link* in Settings (`https://<your-app>/api/webhooks/welink`). Enable the triggers **Get Profile Details** and **Get Profile Contact Details**, then copy its *Secret Code* into Settings.
+1. Copy your API token from *Apify Console → Settings → API & Integrations* and add it under *Settings → Apify*.
+2. To use another Actor, set *Actor ID* (`user/actor-name`, from its Store URL) and *Actor input* to the JSON that Actor expects. Put `{{linkedinUrl}}` or `{{slug}}` where the profile goes, e.g. `{"username": "{{slug}}", "includeEmail": true}`. Emails and phones are read from the usual output fields (`email`, `emails`, `mobileNumber`, `phone`, `phoneNumbers`, …).
+3. Runs are capped at one result (`maxItems=1`) and at *Run time limit* seconds.
 
 ## Adding another platform
 
 1. Create `lib/providers/<id>.ts` that exports a `Provider` (see `lib/types.ts`; `prospeo.ts` is the simplest template):
    - `id`, `name`, `website`, `docs`, `keyHelp`, `options[]`. These are rendered automatically in Settings.
    - `lookup({ linkedinUrl, apiKey, options, need, callbackUrl })` returns `{ found, person, emails, phones, ... }`, or `{ waiting: true }` if results will arrive by webhook.
-   - Optional: `parseCallback(body, ctx)` for webhook APIs, served at `/api/callbacks/<id>/<token>`. It can return `{ waiting: true }` again after sending a follow-up request (multi-stage, see `welink.ts`).
-   - Optional: `sharedWebhook` for APIs that take a single webhook URL in their dashboard instead of a per-request callback. It's served at `/api/webhooks/<id>`, and deliveries are matched by the `requestId` returned from `lookup`. Also optional: `credits(apiKey)`.
+   - Optional: `parseCallback(body, ctx)` for webhook APIs, served at `/api/callbacks/<id>/<token>`. It may be async (e.g. to fetch the results, see `apify.ts`) and can return `{ waiting: true }` again after sending a follow-up request.
+   - Optional: `credits(apiKey)`.
 2. Add it to the list in `lib/providers/index.ts`.
 
 Its API keys are managed on the Settings page like the others.

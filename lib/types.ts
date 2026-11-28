@@ -38,11 +38,6 @@ export interface ProviderWaiting {
   message?: string | null;
   creditsLeft?: number | null;
   raw?: unknown;
-  /**
-   * The provider's own id for the pending request. Required for providers with `sharedWebhook`:
-   * deliveries to the shared webhook URL are matched to the step by it.
-   */
-  requestId?: string | null;
 }
 
 /** Passed to parseCallback, so multi-stage providers can send a follow-up request. */
@@ -94,17 +89,6 @@ export interface Provider {
    * delivery (e.g. after sending a follow-up request; the wait time restarts).
    */
   parseCallback?(body: unknown, ctx: CallbackContext): ProviderResult | ProviderWaiting | Promise<ProviderResult | ProviderWaiting>;
-  /**
-   * For APIs whose webhook URL is set once in their dashboard instead of passed with each request.
-   * Served at /api/webhooks/<id>. Deliveries are matched to steps by `ProviderWaiting.requestId`.
-   */
-  sharedWebhook?: {
-    requestId(body: unknown): string | null;
-    /** Return false to reject a delivery (HTTP 401). */
-    verify?(body: unknown, options: Options): boolean;
-    /** Setup instructions shown in Settings next to the URL. */
-    help: string;
-  };
   credits?(apiKey: string): Promise<CreditsInfo>;
 }
 
@@ -160,8 +144,6 @@ export interface PublicProvider {
   enabled: boolean;
   keys: PublicKey[];
   canCheckCredits: boolean;
-  /** For providers with a dashboard-configured webhook: the URL to paste there (null without a public URL). */
-  webhook: { url: string | null; help: string } | null;
   optionDefs: OptionDef[];
   options: Options;
 }
