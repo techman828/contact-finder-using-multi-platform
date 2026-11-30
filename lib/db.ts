@@ -109,20 +109,59 @@ const SCHEMA = `
     last_error_code    TEXT,                    -- NO_CREDITS, INVALID_API_KEY, RATE_LIMITED, ...
     last_error_at      TIMESTAMPTZ,
     last_used_at       TIMESTAMPTZ,
-    created_at         TIMESTAMPTZ NOT NULL DEFAULT now(),
-    UNIQUE (provider, api_key)
+    created_at         TIMESTAMPTZ NOT NULL DEFAULT now()
   );
   CREATE INDEX IF NOT EXISTS idx_keys_provider ON api_keys (provider, position);
 
   ALTER TABLE provider_results ADD COLUMN IF NOT EXISTS api_key_id INT REFERENCES api_keys(id) ON DELETE SET NULL;
   ALTER TABLE provider_results ADD COLUMN IF NOT EXISTS api_key_label TEXT;
 
+  -- Accounts. A user can use the app only once an admin has approved them (status = 'approved').
+  CREATE TABLE IF NOT EXISTS users (
+    id            SERIAL PRIMARY KEY,
+    email         TEXT NOT NULL UNIQUE,         -- stored lower-case
+    name          TEXT NOT NULL,
+    password_hash TEXT NOT NULL,
+    role          TEXT NOT NULL DEFAULT 'user', -- user | admin
+    status        TEXT NOT NULL DEFAULT 'pending', -- pending | approved | disabled
+    created_at    TIMESTAMPTZ NOT NULL DEFAULT now(),
+    approved_at   TIMESTAMPTZ,
+    last_login_at TIMESTAMPTZ
+  );
+
+  CREATE TABLE IF NOT EXISTS sessions (
+    token_hash TEXT PRIMARY KEY,
+    user_id    INT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+    expires_at TIMESTAMPTZ NOT NULL
+  );
+  CREATE INDEX IF NOT EXISTS idx_sessions_user ON sessions (user_id);
+
+  -- Per-user settings (provider order/options, stop rule). The 'settings' table keeps app-wide values (public URL).
+  CREATE TABLE IF NOT EXISTS user_settings (
+    user_id INT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    key     TEXT NOT NULL,
+    value   JSONB NOT NULL,
+    PRIMARY KEY (user_id, key)
+  );
+
+  -- Everything a user creates belongs to them. Rows from before accounts existed (user_id NULL)
+  -- are given to the first admin account (see lib/users.ts).
+  ALTER TABLE api_keys ADD COLUMN IF NOT EXISTS user_id INT REFERENCES users(id) ON DELETE CASCADE;
+  ALTER TABLE searches ADD COLUMN IF NOT EXISTS user_id INT REFERENCES users(id) ON DELETE CASCADE;
+  ALTER TABLE integration_keys ADD COLUMN IF NOT EXISTS user_id INT REFERENCES users(id) ON DELETE CASCADE;
+  ALTER TABLE api_keys DROP CONSTRAINT IF EXISTS api_keys_provider_api_key_key;
+  CREATE UNIQUE INDEX IF NOT EXISTS uq_api_keys_user_provider_key ON api_keys (user_id, provider, api_key);
+  CREATE INDEX IF NOT EXISTS idx_keys_user ON api_keys (user_id, provider, position);
+  CREATE INDEX IF NOT EXISTS idx_searches_user ON searches (user_id, id DESC);
+  CREATE INDEX IF NOT EXISTS idx_integration_keys_user ON integration_keys (user_id);
+
   -- One-time migration: single 'apiKey' stored in settings (v2.0) -> api_keys rows.
   INSERT INTO api_keys (provider, label, api_key, position)
     SELECT p->>'id', 'Key 1', p->>'apiKey', 0
     FROM settings s, jsonb_array_elements(s.value) p
     WHERE s.key = 'providers' AND jsonb_typeof(s.value) = 'array' AND coalesce(p->>'apiKey', '') <> ''
-  ON CONFLICT (provider, api_key) DO NOTHING;
+  ON CONFLICT DO NOTHING;
   UPDATE settings SET value = (SELECT jsonb_agg(p - 'apiKey') FROM jsonb_array_elements(value) p)
     WHERE key = 'providers' AND jsonb_typeof(value) = 'array'
       AND EXISTS (SELECT 1 FROM jsonb_array_elements(value) p WHERE p ? 'apiKey');

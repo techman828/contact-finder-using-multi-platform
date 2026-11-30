@@ -1,4 +1,5 @@
 import { after, NextResponse } from 'next/server';
+import { requireUser } from '@/lib/auth';
 import { handle, intParam } from '@/lib/route';
 import { deleteSearch, getSearch } from '@/lib/searches';
 import { advance, reconcile } from '@/lib/waterfall';
@@ -7,9 +8,10 @@ export const maxDuration = 300;
 
 type Ctx = { params: Promise<{ id: string }> };
 
-export const GET = handle(async (_req: Request, { params }: Ctx) => {
+export const GET = handle(async (req: Request, { params }: Ctx) => {
+  const user = await requireUser(req);
   const id = intParam((await params).id);
-  const s = await getSearch(id);
+  const s = await getSearch(user.id, id);
   if (!s) return NextResponse.json({ error: 'Not found' }, { status: 404 });
   if (s.status === 'running') {
     const stalled = await reconcile(id);
@@ -18,7 +20,8 @@ export const GET = handle(async (_req: Request, { params }: Ctx) => {
   return NextResponse.json(s);
 });
 
-export const DELETE = handle(async (_req: Request, { params }: Ctx) => {
-  await deleteSearch(intParam((await params).id));
+export const DELETE = handle(async (req: Request, { params }: Ctx) => {
+  const user = await requireUser(req);
+  await deleteSearch(user.id, intParam((await params).id));
   return new Response(null, { status: 204 });
 });

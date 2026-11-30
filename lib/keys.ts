@@ -1,5 +1,5 @@
 /**
- * API key store: several keys per provider, managed from the Settings page only.
+ * API key store: each user's own keys, several per provider, managed from the Settings page only.
  *
  * Usage order for a search = enabled keys by position, except keys that recently failed with a
  * key-specific error (out of credits, invalid, disabled) or are known to have 0 credits — those go
@@ -17,6 +17,7 @@ const DEMOTE_HOURS = 24;
 
 export interface KeyRow {
   id: number;
+  user_id: number | null;
   provider: string;
   label: string;
   api_key: string;
@@ -45,23 +46,27 @@ export function toPublicKey(k: KeyRow): PublicKey {
   };
 }
 
-export async function listKeys(): Promise<KeyRow[]> {
+/** One user's keys. */
+export async function listKeys(userId: number): Promise<KeyRow[]> {
   const sql = await db();
-  return (await sql`SELECT * FROM api_keys ORDER BY provider, position, id`) as unknown as KeyRow[];
+  return (await sql`SELECT * FROM api_keys WHERE user_id = ${userId} ORDER BY provider, position, id`) as unknown as KeyRow[];
 }
 
-export async function getKey(id: number): Promise<KeyRow | null> {
+/** A key by id. Pass `userId` to only return it if it belongs to that user. */
+export async function getKey(id: number, userId?: number): Promise<KeyRow | null> {
   const sql = await db();
-  const [k] = await sql`SELECT * FROM api_keys WHERE id = ${id}`;
+  const [k] = userId === undefined
+    ? await sql`SELECT * FROM api_keys WHERE id = ${id}`
+    : await sql`SELECT * FROM api_keys WHERE id = ${id} AND user_id = ${userId}`;
   return (k as unknown as KeyRow) ?? null;
 }
 
-/** Enabled keys for one provider in the order they should be tried. */
-export async function keysForUse(provider: string): Promise<KeyRow[]> {
+/** A user's enabled keys for one provider in the order they should be tried. */
+export async function keysForUse(userId: number, provider: string): Promise<KeyRow[]> {
   const sql = await db();
   return (await sql`
     SELECT * FROM api_keys
-    WHERE provider = ${provider} AND enabled
+    WHERE user_id = ${userId} AND provider = ${provider} AND enabled
     ORDER BY
       CASE WHEN credits = 0
              OR (last_error_code = ANY(${DEMOTE_CODES}::text[])
@@ -120,8 +125,8 @@ export class KeyError extends Error {
  * Make the provider's key list match `input` (order = position). Keys missing from the list are deleted.
  * Runs inside the settings transaction.
  */
-export async function syncProviderKeys(tx: TransactionSql, provider: string, providerName: string, input: KeyInput[]) {
-  const existing = (await tx`SELECT id, api_key FROM api_keys WHERE provider = ${provider}`) as unknown as { id: number; api_key: string }[];
+export async function syncProviderKeys(tx: TransactionSql, userId: number, provider: string, providerName: string, input: KeyInput[]) {
+  const existing = (await tx`SELECT id, api_key FROM api_keys WHERE user_id = ${userId} AND provider = ${provider}`) as unknown as { id: number; api_key: string }[];
   const existingIds = new Set(existing.map((k) => k.id));
   const keep = input.filter((k) => k.id != null && existingIds.has(k.id)).map((k) => k.id as number);
 
@@ -137,7 +142,7 @@ export async function syncProviderKeys(tx: TransactionSql, provider: string, pro
     seen.add(v);
   }
 
-  await tx`DELETE FROM api_keys WHERE provider = ${provider} AND NOT (id = ANY(${keep}::int[]))`;
+  await tx`DELETE FROM api_keys WHERE user_id = ${userId} AND provider = ${provider} AND NOT (id = ANY(${keep}::int[]))`;
 
   let position = 0;
   for (const k of input) {
@@ -146,14 +151,14 @@ export async function syncProviderKeys(tx: TransactionSql, provider: string, pro
       if (!existingIds.has(k.id)) continue;
       await tx`
         UPDATE api_keys SET label = ${label}, enabled = ${k.enabled ?? true}, position = ${position}
-        WHERE id = ${k.id} AND provider = ${provider}`;
+        WHERE id = ${k.id} AND user_id = ${userId} AND provider = ${provider}`;
       position++;
     } else {
       const v = String(k.apiKey ?? '').trim();
       if (!v) continue;
       await tx`
-        INSERT INTO api_keys (provider, label, api_key, position, enabled)
-        VALUES (${provider}, ${label}, ${v}, ${position}, ${k.enabled ?? true})`;
+        INSERT INTO api_keys (user_id, provider, label, api_key, position, enabled)
+        VALUES (${userId}, ${provider}, ${label}, ${v}, ${position}, ${k.enabled ?? true})`;
       position++;
     }
   }

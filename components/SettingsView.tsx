@@ -214,8 +214,8 @@ export default function SettingsView() {
             ))}
           </select>
         </label>
-        <label className="field">
-          <span className="label">Public app URL (for provider callbacks)</span>
+        {data.canEditPublicUrl && <label className="field">
+          <span className="label">Public app URL (for provider callbacks · applies to all users)</span>
           <input
             type="url"
             value={publicUrl}
@@ -230,7 +230,7 @@ export default function SettingsView() {
               ? `Callbacks go to ${data.publicUrl}. Leave empty to keep the auto-detected URL.`
               : 'No public URL detected (running locally?) — SignalHire and Apify will use sync mode. On Vercel this is detected automatically.'}
           </span>
-        </label>
+        </label>}
       </div>
 
       {drafts.map((d, i) => (

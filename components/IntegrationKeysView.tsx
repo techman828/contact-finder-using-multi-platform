@@ -1,12 +1,11 @@
 'use client';
 
 import Link from 'next/link';
-import { useState, type FormEvent } from 'react';
+import { useEffect, useState, type FormEvent } from 'react';
 import type { IntegrationKey } from '@/lib/integration-keys';
 import { api } from './client';
 
 export default function IntegrationKeysView() {
-  const [token, setToken] = useState('');
   const [keys, setKeys] = useState<IntegrationKey[] | null>(null);
   const [label, setLabel] = useState('');
   const [secret, setSecret] = useState('');
@@ -27,16 +26,15 @@ export default function IntegrationKeysView() {
     }
   }
 
-  function unlock(event: FormEvent) {
-    event.preventDefault();
-    void run(async () => setKeys(await api<IntegrationKey[]>('/api/integration-keys', { token: token.trim() })));
-  }
+  useEffect(() => {
+    void run(async () => setKeys(await api<IntegrationKey[]>('/api/integration-keys')));
+  }, []);
 
   function create(event: FormEvent) {
     event.preventDefault();
     void run(async () => {
       const result = await api<{ key: IntegrationKey; secret: string }>('/api/integration-keys', {
-        method: 'POST', body: { label }, token: token.trim(),
+        method: 'POST', body: { label },
       });
       setKeys((current) => [result.key, ...(current ?? [])]);
       setSecret(result.secret);
@@ -47,7 +45,7 @@ export default function IntegrationKeysView() {
   function revoke(key: IntegrationKey) {
     if (!window.confirm(`Revoke “${key.label}”? Requests using this key will be rejected.`)) return;
     void run(async () => {
-      const updated = await api<IntegrationKey>(`/api/integration-keys/${key.id}`, { method: 'DELETE', token: token.trim() });
+      const updated = await api<IntegrationKey>(`/api/integration-keys/${key.id}`, { method: 'DELETE' });
       setKeys((current) => current?.map((item) => item.id === updated.id ? updated : item) ?? null);
     });
   }
@@ -55,17 +53,13 @@ export default function IntegrationKeysView() {
   return (
     <>
       <h1>API Keys</h1>
-      <p className="muted">Create keys for external platforms that find emails from LinkedIn profile URLs.</p>
+      <p className="muted">
+        Create keys so your own platforms can find emails from LinkedIn profile URLs. Searches made with your keys use the
+        provider API keys you added in Settings, and appear in your search history.
+      </p>
       {error && <p className="error" role="alert">{error}</p>}
       {keys === null ? (
-        <form className="card" onSubmit={unlock}>
-          <label className="field">
-            <span className="label">Management token</span>
-            <input type="password" required value={token} onChange={(e) => setToken(e.target.value)} />
-          </label>
-          <p className="help">Use the value of INTEGRATION_ADMIN_TOKEN configured on your server.</p>
-          <button className="btn primary" disabled={busy}>Unlock key management</button>
-        </form>
+        !error && <p className="muted">Loading…</p>
       ) : (
         <>
           <section className="card">
@@ -91,16 +85,7 @@ export default function IntegrationKeysView() {
             )}
           </section>
           <section className="card">
-            <div className="keys-head">
-              <h2>Integration keys</h2>
-              <button className="btn small" disabled={busy} onClick={() => {
-                setKeys(null);
-                setToken('');
-                setSecret('');
-                setNotice('');
-                setError('');
-              }}>Lock</button>
-            </div>
+            <h2>Your integration keys</h2>
             {keys.length === 0 ? <p className="muted">No integration keys yet.</p> : (
               <ul className="key-list">
                 {keys.map((key) => (

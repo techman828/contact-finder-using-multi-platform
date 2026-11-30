@@ -1,3 +1,4 @@
+import { requireUser } from '@/lib/auth';
 import { handle } from '@/lib/route';
 import { allSearches } from '@/lib/searches';
 
@@ -8,12 +9,13 @@ const esc = (v: unknown) => {
 };
 
 /** Whole history as CSV (streamed). */
-export const GET = handle(async () => {
+export const GET = handle(async (req: Request) => {
+  const user = await requireUser(req);
   const enc = new TextEncoder();
   const stream = new ReadableStream({
     async start(controller) {
       controller.enqueue(enc.encode('﻿Date,LinkedIn URL,Name,Headline,Status,Emails,Phones\r\n'));
-      for await (const rows of allSearches()) {
+      for await (const rows of allSearches(user.id)) {
         const chunk = rows
           .map((r) =>
             [

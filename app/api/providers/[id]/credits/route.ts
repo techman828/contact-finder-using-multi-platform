@@ -1,9 +1,11 @@
 import { NextResponse } from 'next/server';
+import { requireUser } from '@/lib/auth';
 import { providerById } from '@/lib/providers';
 import { handle } from '@/lib/route';
 
 /** Check a key that hasn't been saved yet (typed in the Settings form). Saved keys: /api/keys/:keyId/credits */
 export const POST = handle(async (req: Request, { params }: { params: Promise<{ id: string }> }) => {
+  await requireUser(req);
   const { id } = await params;
   const p = providerById[id];
   if (!p?.credits) return NextResponse.json({ error: 'Provider does not support credit checks' }, { status: 404 });

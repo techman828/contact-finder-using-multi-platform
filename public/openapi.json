@@ -83,6 +83,19 @@
               }
             }
           },
+          "403": {
+            "description": "The key's owner is not authorized (waiting for approval or disabled)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                },
+                "example": {
+                  "error": "Invalid API key."
+                }
+              }
+            }
+          },
           "500": {
             "description": "Unexpected server error",
             "content": {
@@ -152,6 +165,19 @@
           },
           "401": {
             "description": "Missing, invalid, or revoked key",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                },
+                "example": {
+                  "error": "Invalid API key."
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The key's owner is not authorized (waiting for approval or disabled)",
             "content": {
               "application/json": {
                 "schema": {

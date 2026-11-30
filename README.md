@@ -6,11 +6,22 @@ A Next.js app for Vercel. Paste a LinkedIn profile URL and get emails and phone 
 
 1. Push this repo to GitHub and import it in Vercel.
 2. Add a Postgres database. In the Vercel dashboard, go to **Storage → Create → Neon**, or use Supabase or any other Postgres. This sets `DATABASE_URL` / `POSTGRES_URL`. Use the **transaction-mode pooled** connection string (Supabase: the *Transaction pooler* URL on port `6543`, not the session pooler on `5432`, which runs out of clients with `EMAXCONNSESSION`). Tables are created automatically on the first request.
-3. Deploy, open **Settings**, add your API keys (as many per platform as you like), click **Check all**. Settings save automatically as you change them.
+3. Optional but recommended: set `ADMIN_EMAIL` to your email (see [Accounts](#accounts)).
+4. Deploy, open the app, **create an account** (you become the admin), then open **Settings**, add your API keys (as many per platform as you like), click **Check all**. Settings save automatically as you change them.
 
 SignalHire's full waterfall mode and Apify's async runs work on Vercel without extra setup. The app detects your production domain (`VERCEL_PROJECT_PRODUCTION_URL`), and SignalHire and Apify post results back to `/api/callbacks/<provider>/<token>`. To use a custom domain, set `APP_URL` or fill in *Settings → Public app URL*.
 
-> ⚠️ **There is no login.** Anyone who has the URL can run searches on your credits, read the search history, and change the settings (including adding or removing keys). Saved keys are never sent back to the browser; only the last 4 characters are shown. Keep the URL private. If you need protection later, the simplest options are Vercel's *Password Protection* or a small single-password middleware. If you protect the production domain, SignalHire and Apify callbacks will be blocked. Use Vercel's *Protection Bypass for Automation* and add the bypass token to the public app URL.
+## Accounts
+
+Everyone needs an account, and an administrator has to authorize it before it can be used.
+
+- **Register** at `/register` with name, email and password. New accounts are *waiting for approval*: they can sign in but only see a "waiting for approval" page.
+- **Admin.** If `ADMIN_EMAIL` is set, the account registered with that email becomes the admin and is authorized automatically. Otherwise the **first account registered** becomes the admin. That first admin also takes over everything saved before accounts existed (API keys, settings, search history, integration keys), so upgrading an existing deployment loses nothing.
+- **Users page** (`/admin`, admins only): **Authorize** or **Reject** new accounts, **Disable** an authorized user (they're signed out at once, and their integration keys stop working), **Make admin** / **Remove admin**, or **Delete** an account with all its data. An admin can't disable, demote or delete themselves, so there is always at least one admin.
+- **Each user brings their own API keys.** Provider keys, provider order/options, the stop rule, search history and integration keys all belong to one user. Searches only ever use the keys of the user who started them, and users can't see each other's keys or searches. The *Public app URL* (for provider callbacks) is shared and only admins can change it.
+- **Security.** Passwords are hashed with scrypt. Sessions are random tokens in an `HttpOnly`, `SameSite=Lax` cookie (30 days), and only their SHA-256 is stored. State-changing requests from another origin are rejected. Saved provider keys are never sent back to the browser; only the last 4 characters are shown. There is no login rate limiting yet, so use strong passwords.
+
+Provider webhooks (`/api/callbacks/...`) don't need a session; each step has its own unguessable callback token.
 
 ## Run locally
 
@@ -77,13 +88,15 @@ Its API keys are managed on the Settings page like the others.
 ## Project layout
 
 ```
-app/                     pages (/, /settings) and API route handlers
+app/                     pages ((app)/ = signed-in pages, /login, /register, /pending) and API route handlers
 components/              React client components (SearchView, ResultCard, SettingsView)
 lib/waterfall.ts         the resumable waterfall engine
 lib/providers/           one file per platform + registry
 lib/settings.ts          provider order / options (stored in Postgres)
 lib/keys.ts              API keys per provider: ordering, failover, health (credits / last error)
-lib/searches.ts          history queries
+lib/searches.ts          history queries (per user)
+lib/auth.ts              accounts, passwords, sessions, request guards (requireUser / requireAdmin)
+lib/users.ts             admin user management
 lib/db.ts                Postgres client + auto-created schema
 test/                    unit tests + engine tests against real Postgres
 ```
@@ -102,9 +115,9 @@ The engine tests cover key failover and demotion, saving the key list (add, rena
 
 Open **API Docs** at `/api-docs` for the integration guide. Import `/openapi.json` into platforms that support OpenAPI.
 
-Set a private `INTEGRATION_ADMIN_TOKEN` on the server (for example, generate one with `openssl rand -hex 32`). Open **API Keys**, unlock it using that token, and create a labeled key for each integration. Copy the generated key when it appears. To rotate a key, create a replacement, update the integration, then revoke the original.
+Sign in, open **API Keys**, and create a labeled key for each integration. Copy the generated key when it appears. To rotate a key, create a replacement, update the integration, then revoke the original.
 
-Send requests from your integration's backend over HTTPS. Restrict access to the dashboard and its existing internal routes at your deployment boundary when exposing the versioned API to other platforms. The API key protects the versioned email search endpoints. The existing dashboard assumes private access.
+Integration keys belong to the user who created them. Searches made with a key use that user's provider API keys and appear in their history. If an admin disables the user, their integration keys are rejected with HTTP 403. Send requests from your integration's backend over HTTPS.
 
 ```sh
 curl -X POST "$BASE_URL/api/v1/email-searches" \

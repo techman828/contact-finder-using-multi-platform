@@ -2,6 +2,7 @@
 
 import Link from 'next/link';
 import { usePathname } from 'next/navigation';
+import LogoutButton from './LogoutButton';
 
 const LINKS = [
   { href: '/', label: 'Search' },
@@ -10,18 +11,23 @@ const LINKS = [
   { href: '/api-docs', label: 'API Docs' },
 ];
 
-export default function Nav() {
+export default function Nav({ user }: { user: { name: string; email: string; isAdmin: boolean } }) {
   const path = usePathname();
+  const links = user.isAdmin ? [...LINKS, { href: '/admin', label: 'Users' }] : LINKS;
   return (
     <header className="topbar">
       <Link href="/" className="brand">Contact Finder</Link>
       <nav className="tabs">
-        {LINKS.map((l) => (
+        {links.map((l) => (
           <Link key={l.href} href={l.href} className={`tab ${path === l.href ? 'active' : ''}`}>
             {l.label}
           </Link>
         ))}
       </nav>
+      <div className="account">
+        <span className="account-name" title={user.email}>{user.name}</span>
+        <LogoutButton />
+      </div>
     </header>
   );
 }

@@ -17,8 +17,7 @@ afterEach(() => {
 });
 
 describe('integration API authorization', () => {
-  it('requires the management token to list keys', async () => {
-    vi.stubEnv('INTEGRATION_ADMIN_TOKEN', 'admin-secret');
+  it('requires a signed-in user to list keys (a Bearer key is not enough)', async () => {
     expect((await list(request(key))).status).toBe(401);
     expect(db).not.toHaveBeenCalled();
   });
@@ -32,8 +31,16 @@ describe('integration API authorization', () => {
     expect(sql.mock.calls[0][0].join('')).toContain('revoked_at IS NULL');
   });
 
+  it('rejects a key whose owner is not (or no longer) authorized', async () => {
+    const sql = vi.fn().mockResolvedValueOnce([{ id: 7, user_id: 3, status: 'pending' }]);
+    vi.mocked(db).mockResolvedValue(sql as never);
+
+    expect((await poll(request(key), context)).status).toBe(403);
+    expect(sql).toHaveBeenCalledTimes(1);
+  });
+
   it('queries search results using both the search ID and the authenticated key ID', async () => {
-    const sql = vi.fn().mockResolvedValueOnce([{ id: 7 }]).mockResolvedValueOnce([]);
+    const sql = vi.fn().mockResolvedValueOnce([{ id: 7, user_id: 3, status: 'approved' }]).mockResolvedValueOnce([]);
     vi.mocked(db).mockResolvedValue(sql as never);
 
     expect((await poll(request(key), context)).status).toBe(404);

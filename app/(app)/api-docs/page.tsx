@@ -12,7 +12,7 @@ export default function ApiDocsPage() {
 
       <section className="card">
         <h2>Authentication</h2>
-        <p>Create an integration key on the <Link href="/api-keys">API Keys</Link> page. Store it as a secret on your platform and send it with both requests.</p>
+        <p>Create an integration key on the <Link href="/api-keys">API Keys</Link> page. Store it as a secret on your platform and send it with both requests. Searches made with your key use the provider API keys in your Settings and appear in your search history.</p>
         <p><code>Authorization: Bearer YOUR_API_KEY</code></p>
         <p>Set <code>BASE_URL</code> to your Contact Finder deployment origin, such as <code>https://contacts.example.com</code>. If your platform imports the OpenAPI file, select that origin as the server and configure Bearer authentication with your key.</p>
         <pre>{`BASE_URL='https://contacts.example.com'
@@ -69,6 +69,7 @@ CONTACT_FINDER_API_KEY='your-generated-key'`}</pre>
         <dl>
           <dt>400</dt><dd>Invalid profile URL or search ID, or no enabled provider with a configured key.</dd>
           <dt>401</dt><dd>Missing, invalid, or revoked integration key.</dd>
+          <dt>403</dt><dd>The account that owns the key is not authorized (waiting for approval or disabled by an administrator).</dd>
           <dt>404</dt><dd>The search could not be found with the supplied key.</dd>
           <dt>500</dt><dd>Unexpected server error.</dd>
         </dl>

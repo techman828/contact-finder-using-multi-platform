@@ -103,17 +103,20 @@ export class UserError extends Error {
   status = 400;
 }
 
-/** Insert a search plus one 'pending' step per active provider. Call advance() afterwards. */
-export async function createSearch(linkedinUrl: string, integrationKeyId?: number): Promise<number> {
-  const [configs, general] = await Promise.all([getProviderConfigs(), getGeneralSettings()]);
+/**
+ * Insert a search for a user plus one 'pending' step per provider the user has enabled with a key.
+ * The search runs on that user's own API keys. Call advance() afterwards.
+ */
+export async function createSearch(userId: number, linkedinUrl: string, integrationKeyId?: number): Promise<number> {
+  const [configs, general] = await Promise.all([getProviderConfigs(userId), getGeneralSettings(userId)]);
   const active = configs.filter((c) => c.enabled && c.activeKeys > 0);
-  if (!active.length) throw new UserError('No provider is enabled with an API key. Add one in Settings.');
+  if (!active.length) throw new UserError('No provider is enabled with an API key. Add your API keys in Settings.');
 
   const sql = await db();
   return sql.begin(async (tx) => {
     const [s] = await tx`
-      INSERT INTO searches (linkedin_url, status, stop_when, integration_key_id)
-      VALUES (${linkedinUrl}, 'running', ${integrationKeyId === undefined ? general.stopWhen : 'email'}, ${integrationKeyId ?? null})
+      INSERT INTO searches (user_id, linkedin_url, status, stop_when, integration_key_id)
+      VALUES (${userId}, ${linkedinUrl}, 'running', ${integrationKeyId === undefined ? general.stopWhen : 'email'}, ${integrationKeyId ?? null})
       RETURNING id`;
     for (const [i, c] of active.entries()) {
       await tx`INSERT INTO provider_results (search_id, provider, position, status) VALUES (${s.id}, ${c.id}, ${i}, 'pending')`;
@@ -126,6 +129,7 @@ export async function createSearch(linkedinUrl: string, integrationKeyId?: numbe
 
 interface Claim {
   stepId: number;
+  userId: number;
   provider: string;
   linkedinUrl: string;
   need: { email: boolean; phone: boolean };
@@ -138,7 +142,13 @@ interface Claim {
  */
 export async function advance(searchId: number): Promise<void> {
   const sql = await db();
-  const [configs, general] = await Promise.all([getProviderConfigs(), getGeneralSettings()]);
+  const [owner] = await sql`SELECT user_id FROM searches WHERE id = ${searchId}`;
+  if (!owner) return;
+  const userId = owner.user_id as number;
+  // A search without an owner (shouldn't happen) has no keys, so its steps are skipped.
+  const [configs, general] = userId != null
+    ? await Promise.all([getProviderConfigs(userId), getGeneralSettings(userId)])
+    : [[], { stopWhen: 'email' as StopRule, publicUrl: '' }];
   const publicUrl = resolvePublicUrl(general);
 
   for (;;) {
@@ -175,6 +185,7 @@ export async function advance(searchId: number): Promise<void> {
         WHERE id = ${next.id}`;
       return {
         stepId: next.id,
+        userId,
         provider: next.provider,
         linkedinUrl: s.linkedin_url,
         need: { email: merged.emails.length === 0, phone: merged.phones.length === 0 },
@@ -202,7 +213,7 @@ async function runStep(sql: Sql, claim: Claim, cfg: { options: Record<string, an
   const provider = providerById[claim.provider];
   const started = Date.now();
   const callbackUrl = claim.token && publicUrl ? `${publicUrl}/api/callbacks/${provider.id}/${claim.token}` : null;
-  const keys = await keysForUse(provider.id);
+  const keys = await keysForUse(claim.userId, provider.id);
   const notes: string[] = []; // failover trail, e.g. "Key 1: NO_CREDITS"
   const withNotes = (msg: string | null | undefined) => [notes.length ? `${notes.join(', ')} → switched key` : null, msg].filter(Boolean).join(' · ') || null;
 
@@ -299,9 +310,9 @@ export async function handleCallback(providerId: string, token: string, body: un
 }
 
 async function callbackContext(sql: Sql, provider: Provider, step: CallbackStep): Promise<CallbackContext> {
-  const [s] = await sql`SELECT linkedin_url, emails, phones FROM searches WHERE id = ${step.search_id}`;
+  const [s] = await sql`SELECT user_id, linkedin_url, emails, phones FROM searches WHERE id = ${step.search_id}`;
   const key = step.api_key_id ? await getKey(step.api_key_id) : null;
-  const cfg = (await getProviderConfigs()).find((c) => c.id === provider.id);
+  const cfg = s?.user_id != null ? (await getProviderConfigs(s.user_id)).find((c) => c.id === provider.id) : undefined;
   return {
     linkedinUrl: s?.linkedin_url ?? '',
     apiKey: key?.api_key ?? '',
@@ -369,12 +380,15 @@ async function applyCallback(sql: Sql, provider: Provider, step: CallbackStep, b
 /**
  * Time out overdue callbacks and interrupted steps. Returns ids of running searches that have
  * nothing in flight and should be resumed with advance().
+ * Scope: one search, all of one user's running searches, or (neither given) every running search.
  */
-export async function reconcile(searchId?: number): Promise<number[]> {
+export async function reconcile(searchId?: number, userId?: number): Promise<number[]> {
   const sql = await db();
   const ids: number[] = searchId != null
     ? [searchId]
-    : (await sql`SELECT id FROM searches WHERE status = 'running'`).map((r) => r.id as number);
+    : userId != null
+      ? (await sql`SELECT id FROM searches WHERE status = 'running' AND user_id = ${userId}`).map((r) => r.id as number)
+      : (await sql`SELECT id FROM searches WHERE status = 'running'`).map((r) => r.id as number);
   if (!ids.length) return [];
 
   await sql`

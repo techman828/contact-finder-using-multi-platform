@@ -15,6 +15,8 @@ export async function api<T = any>(path: string, opts: { method?: string; body?:
   });
   if (res.status === 204) return null as T;
   const data = await res.json().catch(() => ({}));
+  // Session expired or access removed while the page was open: go back through sign-in.
+  if (res.status === 401 && !path.startsWith('/api/auth/') && typeof window !== 'undefined') window.location.assign('/login');
   if (!res.ok) throw new Error(data.error || `HTTP ${res.status}`);
   return data as T;
 }

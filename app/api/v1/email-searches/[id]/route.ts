@@ -7,7 +7,7 @@ import { advance, reconcile } from '@/lib/waterfall';
 export const maxDuration = 300;
 
 export const GET = handle(async (req: Request, { params }: { params: Promise<{ id: string }> }) => {
-  const keyId = await requireIntegrationKey(req);
+  const { keyId } = await requireIntegrationKey(req);
   const id = intParam((await params).id);
   const sql = await db();
   const [search] = await sql`

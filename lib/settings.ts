@@ -10,13 +10,20 @@ export const STOP_RULES: Record<StopRule, string> = {
 };
 
 interface General {
+  /** Per user. */
   stopWhen: StopRule;
-  /** Overrides the auto-detected public URL used for provider callbacks. */
+  /** App-wide (admins only): overrides the auto-detected public URL used for provider callbacks. */
   publicUrl: string;
 }
-const DEFAULT_GENERAL: General = { stopWhen: 'email_and_phone', publicUrl: '' };
+const DEFAULT_STOP: StopRule = 'email_and_phone';
 
-/** Stored in settings.providers (API keys live in the api_keys table). */
+/** Who the settings belong to. */
+export interface SettingsOwner {
+  id: number;
+  role: string;
+}
+
+/** Stored in user_settings.providers (API keys live in the api_keys table). */
 interface SavedProvider {
   id: string;
   enabled: boolean;
@@ -28,14 +35,28 @@ export interface ProviderConfig extends SavedProvider {
   activeKeys: number;
 }
 
+/** App-wide value. */
 async function getSetting<T>(key: string, fallback: T): Promise<T> {
   const sql = await db();
   const [row] = await sql`SELECT value FROM settings WHERE key = ${key}`;
   return row ? (row.value as T) : fallback;
 }
 
-export async function getGeneralSettings(): Promise<General> {
-  return { ...DEFAULT_GENERAL, ...(await getSetting<Partial<General>>('general', {})) };
+/** One user's value. */
+async function getUserSetting<T>(userId: number, key: string, fallback: T): Promise<T> {
+  const sql = await db();
+  const [row] = await sql`SELECT value FROM user_settings WHERE user_id = ${userId} AND key = ${key}`;
+  return row ? (row.value as T) : fallback;
+}
+
+/** The user's stop rule plus the app-wide public URL. */
+export async function getGeneralSettings(userId: number): Promise<General> {
+  const [global, own] = await Promise.all([
+    getSetting<Partial<General>>('general', {}),
+    getUserSetting<Partial<General>>(userId, 'general', {}),
+  ]);
+  const stopWhen = own.stopWhen && own.stopWhen in STOP_RULES ? own.stopWhen : DEFAULT_STOP;
+  return { stopWhen, publicUrl: String(global.publicUrl ?? '') };
 }
 
 /**
@@ -70,17 +91,22 @@ function buildConfigs(saved: SavedProvider[], keys: KeyRow[]) {
   });
 }
 
-/** Provider config in waterfall order (server side). */
-export async function getProviderConfigs(): Promise<ProviderConfig[]> {
-  const [saved, keys] = await Promise.all([getSetting<SavedProvider[]>('providers', []), listKeys()]);
+/** A user's provider config in waterfall order (server side). */
+export async function getProviderConfigs(userId: number): Promise<ProviderConfig[]> {
+  const [saved, keys] = await Promise.all([getUserSetting<SavedProvider[]>(userId, 'providers', []), listKeys(userId)]);
   return buildConfigs(saved, keys).map((x) => x.config);
 }
 
-/** Settings safe to send to the browser (API keys masked). */
-export async function publicSettings(): Promise<PublicSettings> {
-  const [general, saved, keys] = await Promise.all([getGeneralSettings(), getSetting<SavedProvider[]>('providers', []), listKeys()]);
+/** A user's settings, safe to send to the browser (API keys masked). */
+export async function publicSettings(user: SettingsOwner): Promise<PublicSettings> {
+  const [general, saved, keys] = await Promise.all([
+    getGeneralSettings(user.id),
+    getUserSetting<SavedProvider[]>(user.id, 'providers', []),
+    listKeys(user.id),
+  ]);
   return {
     general,
+    canEditPublicUrl: user.role === 'admin',
     stopRules: STOP_RULES,
     publicUrl: resolvePublicUrl(general),
     providers: buildConfigs(saved, keys).map(({ config: c, keys: own }) => {
@@ -107,20 +133,27 @@ export interface SettingsInput {
   providers?: { id: string; enabled?: boolean; options?: Options; keys?: KeyInput[] }[];
 }
 
-export async function saveSettings(input: SettingsInput): Promise<PublicSettings> {
-  const prevGeneral = await getGeneralSettings();
-  const prevProviders = Object.fromEntries((await getSetting<SavedProvider[]>('providers', [])).map((s) => [s.id, s]));
+export async function saveSettings(user: SettingsOwner, input: SettingsInput): Promise<PublicSettings> {
+  const prevGeneral = await getGeneralSettings(user.id);
+  const prevProviders = Object.fromEntries((await getUserSetting<SavedProvider[]>(user.id, 'providers', [])).map((s) => [s.id, s]));
   const sql = await db();
 
   await sql.begin(async (tx) => {
     if (input.general) {
       const g = input.general;
       const stopWhen = (g.stopWhen && g.stopWhen in STOP_RULES ? g.stopWhen : prevGeneral.stopWhen) as StopRule;
-      let publicUrl = String(g.publicUrl ?? prevGeneral.publicUrl ?? '').trim().replace(/\/+$/, '');
-      if (publicUrl && !/^https:\/\//i.test(publicUrl)) publicUrl = `https://${publicUrl.replace(/^https?:\/\//i, '')}`;
       await tx`
-        INSERT INTO settings (key, value) VALUES ('general', ${{ stopWhen, publicUrl } as any}::jsonb)
-        ON CONFLICT (key) DO UPDATE SET value = excluded.value`;
+        INSERT INTO user_settings (user_id, key, value) VALUES (${user.id}, 'general', ${{ stopWhen } as any}::jsonb)
+        ON CONFLICT (user_id, key) DO UPDATE SET value = excluded.value`;
+
+      // The callback URL is shared by everyone, so only admins may change it.
+      if (user.role === 'admin' && g.publicUrl !== undefined) {
+        let publicUrl = String(g.publicUrl ?? '').trim().replace(/\/+$/, '');
+        if (publicUrl && !/^https:\/\//i.test(publicUrl)) publicUrl = `https://${publicUrl.replace(/^https?:\/\//i, '')}`;
+        await tx`
+          INSERT INTO settings (key, value) VALUES ('general', ${{ publicUrl } as any}::jsonb)
+          ON CONFLICT (key) DO UPDATE SET value = excluded.value`;
+      }
     }
 
     if (Array.isArray(input.providers)) {
@@ -137,13 +170,13 @@ export async function saveSettings(input: SettingsInput): Promise<PublicSettings
         return { id: x.id, enabled: x.enabled ?? prev.enabled ?? true, options };
       });
       await tx`
-        INSERT INTO settings (key, value) VALUES ('providers', ${next as any}::jsonb)
-        ON CONFLICT (key) DO UPDATE SET value = excluded.value`;
+        INSERT INTO user_settings (user_id, key, value) VALUES (${user.id}, 'providers', ${next as any}::jsonb)
+        ON CONFLICT (user_id, key) DO UPDATE SET value = excluded.value`;
 
       for (const x of list) {
-        if (Array.isArray(x.keys)) await syncProviderKeys(tx, x.id, providerById[x.id].name, x.keys);
+        if (Array.isArray(x.keys)) await syncProviderKeys(tx, user.id, x.id, providerById[x.id].name, x.keys);
       }
     }
   });
-  return publicSettings();
+  return publicSettings(user);
 }

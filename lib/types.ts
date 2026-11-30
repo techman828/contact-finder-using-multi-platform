@@ -150,6 +150,8 @@ export interface PublicProvider {
 
 export interface PublicSettings {
   general: { stopWhen: StopRule; publicUrl: string };
+  /** Only admins can change the app-wide public URL. */
+  canEditPublicUrl: boolean;
   stopRules: Record<StopRule, string>;
   publicUrl: string | null;
   providers: PublicProvider[];

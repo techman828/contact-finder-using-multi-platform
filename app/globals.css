@@ -96,7 +96,7 @@ main { max-width: 960px; margin: 0 auto; padding: 24px 16px 64px; }
 .icon-btn:hover:not(:disabled) { background: var(--chip); color: var(--text); }
 .icon-btn:disabled { opacity: 0.3; cursor: default; }
 
-input[type="text"], input[type="password"], input[type="number"], input[type="search"], input[type="url"], select {
+input[type="text"], input[type="email"], input[type="password"], input[type="number"], input[type="search"], input[type="url"], select {
   height: 36px; padding: 0 10px; border-radius: 8px;
   border: 1px solid var(--border); background: var(--surface); color: var(--text); font: inherit;
   min-width: 0;
@@ -263,3 +263,17 @@ table.history { width: 100%; border-collapse: collapse; }
   .topbar { flex-wrap: wrap; height: auto; gap: 4px; padding-block: 8px; }
   .tabs { flex-wrap: wrap; }
 }
+
+/* ---------- accounts ---------- */
+.account { margin-left: auto; display: flex; align-items: center; gap: 8px; min-width: 0; }
+.account-name { color: var(--muted); font-size: 13px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 160px; }
+.auth-page { max-width: 420px; padding-top: 10vh; }
+.auth-card h1 { font-size: 20px; margin: 0 0 6px; }
+.auth-card .error { margin: 12px 0 0; }
+.auth-card input { width: 100%; }
+.auth-submit { width: 100%; margin-top: 18px; height: 40px; }
+.auth-switch { margin: 14px 0 0; text-align: center; font-size: 13px; }
+.chip.warn { background: var(--warn-bg); color: var(--warn); }
+.history.users tbody tr { cursor: default; }
+.history.users tbody tr:hover { background: none; }
+.user-actions { display: flex; gap: 6px; justify-content: flex-end; flex-wrap: wrap; }
