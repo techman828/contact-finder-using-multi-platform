@@ -393,7 +393,21 @@ describe('bouncezero', () => {
       mockFetch(() => json(status, { error: 'nope', code: status }));
       expect(await bouncezero.validate('a@b.co', 'K', {}).catch((e) => e.code)).toBe(code);
     }
-    mockFetch(() => json(200, { credits_remaining: 7650, free_credits: 42, paid_credits: 7608 }));
+    mockFetch((url) => json(200, url.endsWith('/user/balance') ? { credits_remaining: 7650, free_credits: 42, paid_credits: 7608 } : { quality_score: 100 }));
     expect(await bouncezero.credits!('K')).toEqual({ credits: 7650, plan: null });
+  });
+
+  it('accepts a working key even when the balance endpoint rejects API keys', async () => {
+    const calls = mockFetch((url) =>
+      url.endsWith('/user/balance') ? json(401, { detail: 'Not authenticated' }) : json(200, { quality_score: 100 })
+    );
+    expect(await bouncezero.credits!('bz_live_1')).toEqual({ credits: null, plan: null });
+    expect(calls[0].url).toBe('https://api.bouncezero.io/api/v1/analyze/list');
+    expect(calls[0].headers['X-API-Key']).toBe('bz_live_1');
+  });
+
+  it('reports a wrong key from the key check', async () => {
+    mockFetch(() => json(401, { detail: 'Invalid API key' }));
+    expect(await bouncezero.credits!('bad').catch((e) => e.code)).toBe('INVALID_API_KEY');
   });
 });

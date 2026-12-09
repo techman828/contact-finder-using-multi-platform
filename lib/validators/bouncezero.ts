@@ -9,6 +9,10 @@
  *       unknown, error -> invalid with metadata.refunded = true (credit refunded, retry later)
  *  Cost: 1 credit per verification, refunded when the address could not be verified.
  *  GET https://api.bouncezero.io/api/v1/user/balance -> { credits_remaining, free_credits, paid_credits }
+ *    Documented as X-API-Key, but in practice every /user/* endpoint answers 401 {"detail":"Not authenticated"}
+ *    to an API key (it wants a dashboard session). So the key check uses POST /analyze/list instead: free,
+ *    accepts X-API-Key, 401 {"detail":"Invalid API key"} for a wrong key. The balance is still asked for, and
+ *    shown when BounceZero returns it.
  *  Errors: 400/422 bad input, 401 invalid key, 402 not enough credits, 403 key disabled / expired / IP-restricted, 429 rate limit.
  */
 import { ProviderError, httpJson } from '../http';
@@ -29,7 +33,7 @@ const INTERNAL: Record<string, ValidationStatus> = {
 };
 
 function apiError(status: number, body: any) {
-  const msg = body?.error || body?.message || body?._text || `HTTP ${status}`;
+  const msg = body?.error || body?.detail || body?.message || body?._text || `HTTP ${status}`;
   const map: Record<number, [string, string]> = {
     401: ['INVALID_API_KEY', 'Invalid API key — check it in Settings'],
     402: ['NO_CREDITS', 'Not enough BounceZero credits'],
@@ -73,9 +77,18 @@ const bouncezero: Validator = {
   },
 
   async credits(apiKey) {
-    const res = await httpJson(`${BASE}/user/balance`, { headers: { 'X-API-Key': apiKey }, retries: 0 });
-    if (res.status !== 200) throw apiError(res.status, res.body);
-    const b = res.body || {};
+    // Free call that accepts the API key: proves the key works (or throws INVALID_API_KEY etc.).
+    const check = await httpJson(`${BASE}/analyze/list`, {
+      method: 'POST',
+      headers: { 'X-API-Key': apiKey },
+      body: { emails: ['check@example.com'] },
+      retries: 0,
+    });
+    if (check.status !== 200) throw apiError(check.status, check.body);
+
+    // Best effort: the balance endpoint currently rejects API keys, so a failure here says nothing about the key.
+    const res = await httpJson(`${BASE}/user/balance`, { headers: { 'X-API-Key': apiKey }, retries: 0 }).catch(() => null);
+    const b = res?.status === 200 ? res.body || {} : {};
     return { credits: typeof b.credits_remaining === 'number' ? b.credits_remaining : null, plan: null };
   },
 };
