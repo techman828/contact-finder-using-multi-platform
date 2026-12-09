@@ -8,6 +8,8 @@
  *       verified, likely_valid -> valid · catch_all -> valid (unresolved) · invalid, disposable, spamtrap, risky -> invalid
  *       unknown, error -> invalid with metadata.refunded = true (credit refunded, retry later)
  *  Cost: 1 credit per verification, refunded when the address could not be verified.
+ *  POST https://api.bouncezero.io/api/v1/verify/batch  { emails: [...] }  (synchronous, up to 100 addresses)
+ *  -> { results: [ <one verify answer per address> ], summary: { ... } }   1 credit per address, same refunds
  *  GET https://api.bouncezero.io/api/v1/user/balance -> { credits_remaining, free_credits, paid_credits }
  *    Documented as X-API-Key, but in practice every /user/* endpoint answers 401 {"detail":"Not authenticated"}
  *    to an API key (it wants a dashboard session). So the key check uses POST /analyze/list instead: free,
@@ -46,6 +48,19 @@ function apiError(status: number, body: any) {
   return new ProviderError(code, message, { status, body });
 }
 
+/** One verify answer (single or batch) as a normalised verdict. */
+function verdict(b: any) {
+  const internal = String(b?.metadata?.internal_classification || '');
+  const status: ValidationStatus =
+    INTERNAL[internal] ?? (b?.metadata?.refunded ? 'unknown' : b?.classification === 'valid' ? 'valid' : 'invalid');
+  return {
+    status,
+    detail: internal || b?.risk_level || null,
+    score: typeof b?.score === 'number' ? b.score : null,
+    raw: b,
+  };
+}
+
 const bouncezero: Validator = {
   id: 'bouncezero',
   name: 'BounceZero',
@@ -63,17 +78,28 @@ const bouncezero: Validator = {
       retries: 0,
     });
     if (res.status !== 200) throw apiError(res.status, res.body);
+    return verdict(res.body || {});
+  },
 
-    const b = res.body || {};
-    const internal = String(b.metadata?.internal_classification || '');
-    const status: ValidationStatus =
-      INTERNAL[internal] ?? (b.metadata?.refunded ? 'unknown' : b.classification === 'valid' ? 'valid' : 'invalid');
-    return {
-      status,
-      detail: internal || b.risk_level || null,
-      score: typeof b.score === 'number' ? b.score : null,
-      raw: b,
-    };
+  batchLimit: 100,
+
+  async validateBatch(emails, apiKey) {
+    const res = await httpJson(`${BASE}/verify/batch`, {
+      method: 'POST',
+      headers: { 'X-API-Key': apiKey },
+      body: { emails },
+      // The call returns once every address is checked.
+      timeoutMs: 120_000,
+      retries: 0,
+    });
+    if (res.status !== 200) throw apiError(res.status, res.body);
+    const results = Array.isArray(res.body?.results) ? res.body.results : [];
+    const out = new Map<string, ReturnType<typeof verdict>>();
+    for (const item of results) {
+      const email = typeof item?.email === 'string' ? item.email.trim().toLowerCase() : '';
+      if (email) out.set(email, verdict(item));
+    }
+    return out;
   },
 
   async credits(apiKey) {

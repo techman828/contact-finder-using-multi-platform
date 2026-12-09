@@ -3,7 +3,7 @@
   "info": {
     "title": "Contact Finder Email API",
     "version": "1.0.0",
-    "description": "Find email addresses from a LinkedIn profile URL. Create an integration key on the API Keys page and use that key for both operations."
+    "description": "Find email addresses from a LinkedIn profile URL, and validate email addresses. Create an integration key on the API Keys page and use that key for every operation."
   },
   "servers": [
     {
@@ -221,6 +221,164 @@
           }
         }
       }
+    },
+    "/api/v1/email-validations": {
+      "get": {
+        "operationId": "getEmailValidationCapabilities",
+        "summary": "Validators and bulk support",
+        "description": "The key owner's email validators, and how many addresses one validation request may hold. Bulk validation (maxBatch > 1) is available when a validator can check a list in one call (BounceZero); otherwise maxBatch is 1.",
+        "responses": {
+          "200": {
+            "description": "Capabilities",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ValidationCapabilities"
+                },
+                "example": {
+                  "validators": [
+                    {
+                      "id": "bouncezero",
+                      "name": "BounceZero",
+                      "bulk": true
+                    }
+                  ],
+                  "bulk": true,
+                  "maxBatch": 20
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Missing, invalid, or revoked key",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The key's owner is not authorized (waiting for approval or disabled)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Unexpected server error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      },
+      "post": {
+        "operationId": "validateEmails",
+        "summary": "Validate email addresses",
+        "description": "Checks the addresses with the key owner's validators and answers in the same request. Send up to maxBatch addresses (see GET); with bulk validation, for example every candidate address at one company at once. Nothing is stored. Malformed addresses are invalid (detail invalid_syntax) without using a credit.",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ValidationRequest"
+              },
+              "example": {
+                "emails": [
+                  "jane.doe@example.com",
+                  "jdoe@example.com"
+                ]
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "One result per address, in the order sent",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ValidationResults"
+                },
+                "example": {
+                  "bulk": true,
+                  "results": [
+                    {
+                      "email": "jane.doe@example.com",
+                      "validation": {
+                        "status": "valid",
+                        "by": "bouncezero",
+                        "detail": "verified",
+                        "score": 97,
+                        "checkedAt": "2026-12-09T10:15:00.000Z"
+                      }
+                    },
+                    {
+                      "email": "jdoe@example.com",
+                      "validation": {
+                        "status": "invalid",
+                        "by": "bouncezero",
+                        "detail": "invalid",
+                        "score": 2,
+                        "checkedAt": "2026-12-09T10:15:00.000Z"
+                      }
+                    }
+                  ]
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "No addresses, no validator set up, or more than maxBatch addresses (the body then has maxBatch)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Missing, invalid, or revoked key",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The key's owner is not authorized (waiting for approval or disabled)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Unexpected server error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
     }
   },
   "components": {
@@ -379,6 +537,133 @@
         "properties": {
           "error": {
             "type": "string"
+          }
+        }
+      },
+      "Validation": {
+        "description": "The verdict of the first validator that could give one.",
+        "type": "object",
+        "required": [
+          "status",
+          "by",
+          "checkedAt"
+        ],
+        "properties": {
+          "status": {
+            "type": "string",
+            "enum": [
+              "valid",
+              "risky",
+              "invalid",
+              "unknown"
+            ],
+            "description": "valid: mailbox exists. risky: may be deliverable (catch-all, role address...). invalid: will bounce or must not be mailed. unknown: no validator could answer."
+          },
+          "by": {
+            "type": "string",
+            "nullable": true,
+            "description": "Validator that gave the verdict (e.g. emailvalidation, bouncezero); null when none could answer."
+          },
+          "detail": {
+            "type": "string",
+            "nullable": true,
+            "description": "Short reason from the validator, e.g. catch_all, role_based, invalid_mailbox."
+          },
+          "score": {
+            "type": "number",
+            "nullable": true,
+            "minimum": 0,
+            "maximum": 100
+          },
+          "checkedAt": {
+            "type": "string",
+            "format": "date-time"
+          }
+        }
+      },
+      "ValidationCapabilities": {
+        "type": "object",
+        "required": [
+          "validators",
+          "bulk",
+          "maxBatch"
+        ],
+        "properties": {
+          "validators": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "required": [
+                "id",
+                "name",
+                "bulk"
+              ],
+              "properties": {
+                "id": {
+                  "type": "string"
+                },
+                "name": {
+                  "type": "string"
+                },
+                "bulk": {
+                  "type": "boolean",
+                  "description": "Checks a list in one call"
+                }
+              }
+            }
+          },
+          "bulk": {
+            "type": "boolean"
+          },
+          "maxBatch": {
+            "type": "integer",
+            "minimum": 1
+          }
+        }
+      },
+      "ValidationRequest": {
+        "type": "object",
+        "description": "Either emails or email.",
+        "properties": {
+          "emails": {
+            "type": "array",
+            "minItems": 1,
+            "items": {
+              "type": "string"
+            }
+          },
+          "email": {
+            "type": "string"
+          }
+        }
+      },
+      "ValidationResults": {
+        "type": "object",
+        "required": [
+          "bulk",
+          "results"
+        ],
+        "properties": {
+          "bulk": {
+            "type": "boolean"
+          },
+          "results": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "required": [
+                "email",
+                "validation"
+              ],
+              "properties": {
+                "email": {
+                  "type": "string"
+                },
+                "validation": {
+                  "$ref": "#/components/schemas/Validation"
+                }
+              }
+            }
           }
         }
       }

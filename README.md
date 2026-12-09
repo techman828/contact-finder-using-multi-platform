@@ -90,11 +90,14 @@ Apify isn't a contact database. It runs an *Actor* (a scraper) from the Apify St
 | Endpoint | `GET https://api.emailvalidation.io/v1/info?email=…` | `POST https://api.bouncezero.io/api/v1/verify` `{ email }` |
 | Auth header | `apikey` | `X-API-Key` |
 | Verdict mapping | `status`: valid → valid · catch_all, risky → risky · invalid, do_not_mail, spamtrap, abuse → invalid · unknown → unknown | `metadata.internal_classification`: verified, likely_valid → valid · catch_all, risky → risky · invalid, disposable, spamtrap → invalid · unknown, error → unknown |
+| Bulk | — (its bulk API is asynchronous and can take hours, so addresses are checked one at a time) | `POST https://api.bouncezero.io/api/v1/verify/batch` `{ emails }`: up to 100 addresses in one synchronous call |
 | Cost | 1 request for a definite answer. *unknown* is free within a fair-use allowance | 1 credit, refunded when the address couldn't be verified |
 | Options | Catch-all detection (plan-dependent), SMTP time limit (3–60s, default 20) | — |
 | Credits check | `GET /v1/status` (monthly quota + credit packs) | `GET /api/v1/user/balance` |
 
-To add another service, create `lib/validators/<id>.ts` exporting a `Validator` (see `lib/types.ts`) and add it to `lib/validators/index.ts`.
+When several emails are validated together (a search that found more than one, or a bulk request to the [validation API](#email-validation-api)), a service with a batch call (`validateBatch`, BounceZero) gets them all in one call. Emails it leaves out, or that it answers *unknown*, go to the next service as usual.
+
+To add another service, create `lib/validators/<id>.ts` exporting a `Validator` (see `lib/types.ts`) and add it to `lib/validators/index.ts`. Give it `validateBatch` and `batchLimit` if it can check a list in one synchronous call.
 
 ## Adding another platform
 
@@ -158,3 +161,20 @@ curl "$BASE_URL/api/v1/email-searches/$SEARCH_ID" \
 ```
 
 The poll response includes `id`, `url`, `status`, and `emails`. Status values are `running`, `done`, `not_found`, and `error`. An invalid or revoked key returns 401. An unknown search or a search started with a different key returns 404.
+
+### Email validation API
+
+Integrations can also validate addresses they already have, such as ones built from a person's name and the company's email format. Validation uses the key owner's validators (Settings → Email validation), in order, with the same key failover. Nothing is stored, and the answer comes back in the same request.
+
+```sh
+curl "$BASE_URL/api/v1/email-validations" -H "Authorization: Bearer $CONTACT_FINDER_API_KEY"
+# { "validators": [{ "id": "bouncezero", "name": "BounceZero", "bulk": true }], "bulk": true, "maxBatch": 20 }
+
+curl -X POST "$BASE_URL/api/v1/email-validations" \
+  -H "Authorization: Bearer $CONTACT_FINDER_API_KEY" \
+  -H 'Content-Type: application/json' \
+  -d '{"emails":["jane.doe@example.com","jdoe@example.com"]}'
+# { "bulk": true, "results": [{ "email": "jane.doe@example.com", "validation": { "status": "valid", "by": "bouncezero", … } }, …] }
+```
+
+**Bulk validation** (`bulk: true`, up to `maxBatch` = 20 addresses per request) is available when a validator can check a list in one call (BounceZero). Otherwise `maxBatch` is 1: send `{ "email": … }`, one address per request. More than `maxBatch` addresses returns 400 with `maxBatch` in the body. No validator set up returns 400. Results follow the order sent. A malformed address is `invalid` with detail `invalid_syntax` and costs no credit. Code: `app/api/v1/email-validations/route.ts`. Tests: `test/validation-api.test.ts`.

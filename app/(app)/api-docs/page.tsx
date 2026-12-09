@@ -78,6 +78,30 @@ CONTACT_FINDER_API_KEY='your-generated-key'`}</pre>
       </section>
 
       <section className="card">
+        <h2>3. Validate email addresses</h2>
+        <p><code>GET /api/v1/email-validations</code> · <code>POST /api/v1/email-validations</code></p>
+        <p>Checks addresses you already have, for example ones built from a person&apos;s name and the company&apos;s email format, with the email validation services in your Settings (in their order, with the same key failover as searches). Nothing is stored. The answer comes back in the same request.</p>
+        <p><strong>Bulk validation</strong> is available when one of your validators can check a list in one call (BounceZero). You can then send up to <code>maxBatch</code> addresses per request, for example every candidate address at one company. Otherwise <code>maxBatch</code> is 1 and addresses are validated one per request. Ask first:</p>
+        <pre>{`curl "$BASE_URL/api/v1/email-validations" \\
+  -H "Authorization: Bearer $CONTACT_FINDER_API_KEY"
+
+{ "validators": [{ "id": "bouncezero", "name": "BounceZero", "bulk": true }], "bulk": true, "maxBatch": 20 }`}</pre>
+        <pre>{`curl -X POST "$BASE_URL/api/v1/email-validations" \\
+  -H "Authorization: Bearer $CONTACT_FINDER_API_KEY" \\
+  -H 'Content-Type: application/json' \\
+  -d '{"emails":["jane.doe@example.com","jdoe@example.com"]}'`}</pre>
+        <p>HTTP 200 returns one result per address, in the order sent, with the same <code>validation</code> object as search results. A malformed address is <code>invalid</code> with detail <code>invalid_syntax</code> and costs no credit.</p>
+        <pre>{`{
+  "bulk": true,
+  "results": [
+    { "email": "jane.doe@example.com", "validation": { "status": "valid", "by": "bouncezero", "detail": "verified", "score": 97, "checkedAt": "…" } },
+    { "email": "jdoe@example.com", "validation": { "status": "invalid", "by": "bouncezero", "detail": "invalid", "score": 2, "checkedAt": "…" } }
+  ]
+}`}</pre>
+        <p>HTTP 400 when no validator is set up, or when more than <code>maxBatch</code> addresses are sent (the error then includes <code>maxBatch</code>).</p>
+      </section>
+
+      <section className="card">
         <h2>HTTP errors</h2>
         <p>Failed requests return JSON in the form <code>{'{"error":"message"}'}</code>.</p>
         <dl>

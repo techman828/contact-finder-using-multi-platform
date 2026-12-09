@@ -56,6 +56,13 @@ export interface Validator {
   options: OptionDef[];
   /** Throw ProviderError for key / account problems so the next key or validator is tried. */
   validate(email: string, apiKey: string, options: Options): Promise<ValidatorResult>;
+  /**
+   * Check several addresses in one synchronous call (bulk validation), up to `batchLimit` at a time.
+   * Returns a result per address, keyed by the lower-cased address; an address missing from the
+   * answer is checked again with validate(). Throw ProviderError like validate().
+   */
+  validateBatch?(emails: string[], apiKey: string, options: Options): Promise<Map<string, ValidatorResult>>;
+  batchLimit?: number;
   credits?(apiKey: string): Promise<CreditsInfo>;
 }
 
