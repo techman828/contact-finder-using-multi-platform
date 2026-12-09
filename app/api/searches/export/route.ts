@@ -1,6 +1,7 @@
 import { requireUser } from '@/lib/auth';
 import { handle } from '@/lib/route';
 import { allSearches } from '@/lib/searches';
+import { isUsableEmail } from '@/lib/validation';
 
 const esc = (v: unknown) => {
   let s = String(v ?? '');
@@ -14,7 +15,7 @@ export const GET = handle(async (req: Request) => {
   const enc = new TextEncoder();
   const stream = new ReadableStream({
     async start(controller) {
-      controller.enqueue(enc.encode('﻿Date,LinkedIn URL,Name,Headline,Status,Emails,Phones\r\n'));
+      controller.enqueue(enc.encode('﻿Date,LinkedIn URL,Name,Headline,Status,Emails,Invalid emails,Phones\r\n'));
       for await (const rows of allSearches(user.id)) {
         const chunk = rows
           .map((r) =>
@@ -24,7 +25,8 @@ export const GET = handle(async (req: Request) => {
               r.full_name,
               r.headline,
               r.status,
-              r.emails.map((e) => e.value).join('; '),
+              r.emails.filter(isUsableEmail).map((e) => e.value).join('; '),
+              r.emails.filter((e) => !isUsableEmail(e)).map((e) => e.value).join('; '),
               r.phones.map((p) => p.value).join('; '),
             ]
               .map(esc)

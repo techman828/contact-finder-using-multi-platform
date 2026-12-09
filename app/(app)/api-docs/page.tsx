@@ -41,7 +41,7 @@ CONTACT_FINDER_API_KEY='your-generated-key'`}</pre>
         <p>Use the same key and the ID returned by the POST. While the status is <code>running</code>, wait a few seconds between requests and set a polling deadline in your integration.</p>
         <pre>{`curl "$BASE_URL/api/v1/email-searches/42" \\
   -H "Authorization: Bearer $CONTACT_FINDER_API_KEY"`}</pre>
-        <p>HTTP 200 returns the current status and an array of email objects. Each object includes the address, its type (which can be <code>null</code>), verification status, and provider names.</p>
+        <p>HTTP 200 returns the current status and an array of email objects. Each object includes the address, its type (which can be <code>null</code>), verification status, and provider names. If the account has an email validation service set up in Settings, each email also gets a <code>validation</code> object once it has been checked.</p>
         <pre>{`{
   "id": 42,
   "url": "https://www.linkedin.com/in/example-person",
@@ -51,14 +51,28 @@ CONTACT_FINDER_API_KEY='your-generated-key'`}</pre>
       "value": "person@example.com",
       "type": "work",
       "verified": true,
-      "sources": ["Prospeo"]
+      "sources": ["Prospeo"],
+      "validation": {
+        "status": "valid",
+        "by": "bouncezero",
+        "detail": "verified",
+        "score": 97,
+        "checkedAt": "2026-12-09T10:15:00.000Z"
+      }
     }
   ]
 }`}</pre>
         <dl>
           <dt><code>running</code></dt><dd>The search is in progress. Results may be partial.</dd>
-          <dt><code>done</code></dt><dd>At least one email was found.</dd>
-          <dt><code>not_found</code></dt><dd>The search completed without finding an email.</dd>
+          <dt><code>done</code></dt><dd>At least one email was found that is not invalid.</dd>
+          <dt><code>not_found</code></dt><dd>The search completed without finding an email, or every email it found failed validation.</dd>
+        </dl>
+        <p><code>validation.status</code> is one of:</p>
+        <dl>
+          <dt><code>valid</code></dt><dd>The mailbox exists.</dd>
+          <dt><code>risky</code></dt><dd>May be deliverable, for example a catch-all domain or a role address. <code>detail</code> says why.</dd>
+          <dt><code>invalid</code></dt><dd>Will bounce, or must not be mailed (disposable, spam trap). These emails are listed last.</dd>
+          <dt><code>unknown</code></dt><dd>No validation service could give an answer. The email still counts as found.</dd>
           <dt><code>error</code></dt><dd>The search completed with a provider error.</dd>
         </dl>
       </section>

@@ -156,6 +156,10 @@ const SCHEMA = `
   CREATE INDEX IF NOT EXISTS idx_searches_user ON searches (user_id, id DESC);
   CREATE INDEX IF NOT EXISTS idx_integration_keys_user ON integration_keys (user_id);
 
+  -- Email validation: which advance() call is validating (row-locked claim), and the validators' raw answers per email.
+  ALTER TABLE searches ADD COLUMN IF NOT EXISTS validating_at TIMESTAMPTZ;
+  ALTER TABLE searches ADD COLUMN IF NOT EXISTS validation_raw JSONB;
+
   -- One-time migration: single 'apiKey' stored in settings (v2.0) -> api_keys rows.
   INSERT INTO api_keys (provider, label, api_key, position)
     SELECT p->>'id', 'Key 1', p->>'apiKey', 0

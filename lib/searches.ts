@@ -35,6 +35,13 @@ export async function getProviderRaw(userId: number, searchId: number, provider:
   return row?.raw ?? null;
 }
 
+/** The email validators' raw answers for a search, keyed by lower-cased email. */
+export async function getValidationRaw(userId: number, searchId: number) {
+  const sql = await db();
+  const [row] = await sql`SELECT validation_raw FROM searches WHERE id = ${searchId} AND user_id = ${userId}`;
+  return row?.validation_raw ?? null;
+}
+
 export async function deleteSearch(userId: number, id: number) {
   const sql = await db();
   await sql`DELETE FROM searches WHERE id = ${id} AND user_id = ${userId}`;

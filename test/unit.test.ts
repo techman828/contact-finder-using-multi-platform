@@ -6,7 +6,9 @@ import apify, { buildInput, parseItems } from '@/lib/providers/apify';
 import findymail from '@/lib/providers/findymail';
 import hunter from '@/lib/providers/hunter';
 import type { CallbackContext, ProviderResult } from '@/lib/types';
-import { mergeResults } from '@/lib/waterfall';
+import { mergeResults, usableEmails } from '@/lib/waterfall';
+import emailvalidation from '@/lib/validators/emailvalidation';
+import bouncezero from '@/lib/validators/bouncezero';
 
 const json = (status: number, body: unknown, headers: Record<string, string> = {}) =>
   new Response(JSON.stringify(body), { status, headers: { 'content-type': 'application/json', ...headers } });
@@ -297,5 +299,101 @@ describe('apify', () => {
     await expect(apify.lookup(li)).rejects.toMatchObject({ code: 'TIMEOUT' });
     mockFetch(() => json(200, { data: { limits: { maxMonthlyUsageUsd: 5 }, current: { monthlyUsageUsd: 4.5 } } }));
     expect(await apify.credits!('K')).toEqual({ credits: 1, plan: '$0.50 of $5 monthly usage left' });
+  });
+});
+
+describe('mergeResults with email validation', () => {
+  const v = (status: any, by = 'bouncezero') => ({ status, by, detail: null, score: null, checkedAt: '2026-01-01T00:00:00Z' });
+  it('keeps the verdict, puts valid first and invalid last', () => {
+    const m = mergeResults([
+      {
+        provider: 'signalhire',
+        person: null,
+        emails: [
+          { value: 'bad@acme.com', type: null, verified: true, validation: v('invalid') },
+          { value: 'maybe@acme.com', type: null, verified: false, validation: v('risky') },
+        ],
+        phones: [],
+      },
+      {
+        provider: 'prospeo',
+        person: null,
+        emails: [{ value: 'good@acme.com', type: null, verified: false, validation: v('valid') }, { value: 'MAYBE@acme.com', type: null, verified: false }],
+        phones: [],
+      },
+    ]);
+    expect(m.emails.map((e) => [e.value, e.validation?.status])).toEqual([
+      ['good@acme.com', 'valid'],
+      ['maybe@acme.com', 'risky'],
+      ['bad@acme.com', 'invalid'],
+    ]);
+    expect(usableEmails(m).map((e) => e.value)).toEqual(['good@acme.com', 'maybe@acme.com']);
+  });
+});
+
+describe('emailvalidation.io', () => {
+  it('validates with the key in a header and maps the status', async () => {
+    const calls = mockFetch(() =>
+      json(200, { email: 'j@acme.com', state: 'deliverable', status: 'catch_all', sub_status: 'accept_all', score: 0.64 }, { 'X-RateLimit-Remaining-Quota-Month': '41' })
+    );
+    const r = await emailvalidation.validate('j@acme.com', 'K', { catchAll: true, timeoutSec: 99 });
+    expect(r).toMatchObject({ status: 'risky', detail: 'accept_all', score: null, creditsLeft: 41 });
+    expect(calls[0].url).toBe('https://api.emailvalidation.io/v1/info?email=j%40acme.com&timeout=60&catch_all=1');
+    expect(calls[0].headers.apikey).toBe('K');
+  });
+
+  it.each([
+    ['valid', null, 'valid'],
+    ['invalid', 'invalid_mailbox', 'invalid'],
+    ['do_not_mail', 'disposable', 'invalid'],
+    ['unknown', 'timeout', 'unknown'],
+  ])('status %s -> %s', async (status, sub, expected) => {
+    mockFetch(() => json(200, { status, sub_status: sub, reason: 'r' }));
+    expect((await emailvalidation.validate('a@b.co', 'K', {})).status).toBe(expected);
+  });
+
+  it('maps errors and reads the quota', async () => {
+    const err = async (status: number, body: unknown) => {
+      mockFetch(() => json(status, body));
+      return emailvalidation.validate('a@b.co', 'K', {}).catch((e) => e.code);
+    };
+    expect(await err(401, { message: 'Unauthorized', error: { code: 'invalid_api_key' } })).toBe('INVALID_API_KEY');
+    expect(await err(429, { message: 'used', error: { code: 'quota_exceeded' } })).toBe('NO_CREDITS');
+    expect(await err(429, { message: 'slow', error: { code: 'rate_limit_exceeded' } })).toBe('RATE_LIMITED');
+    expect(await err(403, { message: 'x', error: { code: 'plan_upgrade_required' } })).toBe('INVALID_REQUEST');
+    expect(await err(403, { message: 'x', error: { code: 'referrer_not_allowed' } })).toBe('ACCOUNT_DISABLED');
+
+    mockFetch(() => json(200, { quotas: { month: { total: 100, used: 72, remaining: 28 }, credits: { remaining: 500 } }, plan: { name: 'free', renews_at: '2026-11-01T00:00:00+00:00' } }));
+    expect(await emailvalidation.credits!('K')).toEqual({ credits: 528, plan: 'free, renews 2026-11-01' });
+  });
+});
+
+describe('bouncezero', () => {
+  it('posts the email with X-API-Key and maps the detailed verdict', async () => {
+    const calls = mockFetch(() =>
+      json(200, { email: 'j@acme.com', score: 98, classification: 'valid', metadata: { internal_classification: 'verified', refunded: null } })
+    );
+    expect(await bouncezero.validate('j@acme.com', 'bz_live_1', {})).toMatchObject({ status: 'valid', detail: 'verified', score: 98 });
+    expect(calls[0]).toMatchObject({ url: 'https://api.bouncezero.io/api/v1/verify', body: { email: 'j@acme.com' } });
+    expect(calls[0].headers['X-API-Key']).toBe('bz_live_1');
+  });
+
+  it.each([
+    ['catch_all', 'valid', 'risky'],
+    ['disposable', 'invalid', 'invalid'],
+    ['unknown', 'invalid', 'unknown'],
+    ['', 'invalid', 'invalid'],
+  ])('internal %s -> %s', async (internal, classification, expected) => {
+    mockFetch(() => json(200, { classification, metadata: { internal_classification: internal || undefined } }));
+    expect((await bouncezero.validate('a@b.co', 'K', {})).status).toBe(expected);
+  });
+
+  it('maps errors and reads the balance', async () => {
+    for (const [status, code] of [[401, 'INVALID_API_KEY'], [402, 'NO_CREDITS'], [403, 'ACCOUNT_DISABLED'], [429, 'RATE_LIMITED'], [400, 'INVALID_REQUEST'], [500, 'PROVIDER_ERROR']] as const) {
+      mockFetch(() => json(status, { error: 'nope', code: status }));
+      expect(await bouncezero.validate('a@b.co', 'K', {}).catch((e) => e.code)).toBe(code);
+    }
+    mockFetch(() => json(200, { credits_remaining: 7650, free_credits: 42, paid_credits: 7608 }));
+    expect(await bouncezero.credits!('K')).toEqual({ credits: 7650, plan: null });
   });
 });

@@ -5,6 +5,8 @@ export interface Contact {
   type: ContactType;
   verified: boolean;
   confidence?: number | null;
+  /** Emails only: the verdict of an email validation service, once checked. */
+  validation?: EmailValidation | null;
 }
 
 export interface MergedContact {
@@ -12,6 +14,49 @@ export interface MergedContact {
   type: ContactType;
   verified: boolean;
   sources: string[];
+  validation?: EmailValidation | null;
+}
+
+/**
+ * Normalised verdict of an email validation service.
+ *   valid   — the mailbox exists
+ *   risky   — may be deliverable (catch-all domain, role address, ...)
+ *   invalid — will bounce, or must not be mailed (disposable, spam trap, ...)
+ *   unknown — no validator could give an answer (temporary failure, out of credits, ...)
+ */
+export type ValidationStatus = 'valid' | 'risky' | 'invalid' | 'unknown';
+
+export interface EmailValidation {
+  status: ValidationStatus;
+  /** Validator id that gave the verdict; null when none could answer. */
+  by: string | null;
+  /** Short machine-ish reason from the validator, e.g. catch_all, role_based, invalid_mailbox. */
+  detail?: string | null;
+  /** 0–100 when the validator gives a deliverability score. */
+  score?: number | null;
+  checkedAt: string;
+}
+
+/** What a validator returns for one email. */
+export interface ValidatorResult {
+  status: ValidationStatus;
+  detail?: string | null;
+  score?: number | null;
+  creditsLeft?: number | null;
+  raw?: unknown;
+}
+
+/** An email validation service. Keys, order and options are managed in Settings like providers. */
+export interface Validator {
+  id: string;
+  name: string;
+  website: string;
+  docs: string;
+  keyHelp: string;
+  options: OptionDef[];
+  /** Throw ProviderError for key / account problems so the next key or validator is tried. */
+  validate(email: string, apiKey: string, options: Options): Promise<ValidatorResult>;
+  credits?(apiKey: string): Promise<CreditsInfo>;
 }
 
 export interface Person {
@@ -155,4 +200,6 @@ export interface PublicSettings {
   stopRules: Record<StopRule, string>;
   publicUrl: string | null;
   providers: PublicProvider[];
+  /** Email validation services, in the order they are tried. */
+  validators: PublicProvider[];
 }

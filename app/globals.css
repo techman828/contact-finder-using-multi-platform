@@ -124,6 +124,8 @@ input:focus, select:focus { outline: 2px solid color-mix(in srgb, var(--primary)
 .contact:first-of-type { border-top: 0; }
 .contact .meta { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; flex: 1; min-width: 0; }
 .contact .value { font-weight: 550; font-variant-numeric: tabular-nums; word-break: break-all; }
+.contact.invalid .value { text-decoration: line-through; color: var(--muted); }
+.contacts h3 .raw { margin-left: 8px; font-weight: 400; text-transform: none; letter-spacing: 0; color: inherit; text-decoration: underline dotted; }
 .none { color: var(--muted); padding: 6px 0; }
 
 .chip {

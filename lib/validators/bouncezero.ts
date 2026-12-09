@@ -1,0 +1,83 @@
+/**
+ * BounceZero — https://docs.bouncezero.io/
+ *
+ *  POST https://api.bouncezero.io/api/v1/verify  { email }   header: X-API-Key (live keys bz_live_…, sandbox keys bz_test_…)
+ *  -> { email, score: 0-100, classification: valid|invalid, is_deliverable, risk_level: low|medium|high,
+ *       checks: { ... }, metadata: { internal_classification, refunded, catch_all_unresolved } }
+ *     classification is binary; metadata.internal_classification has the detail:
+ *       verified, likely_valid -> valid · catch_all -> valid (unresolved) · invalid, disposable, spamtrap, risky -> invalid
+ *       unknown, error -> invalid with metadata.refunded = true (credit refunded, retry later)
+ *  Cost: 1 credit per verification, refunded when the address could not be verified.
+ *  GET https://api.bouncezero.io/api/v1/user/balance -> { credits_remaining, free_credits, paid_credits }
+ *  Errors: 400/422 bad input, 401 invalid key, 402 not enough credits, 403 key disabled / expired / IP-restricted, 429 rate limit.
+ */
+import { ProviderError, httpJson } from '../http';
+import type { ValidationStatus, Validator } from '../types';
+
+const BASE = 'https://api.bouncezero.io/api/v1';
+
+const INTERNAL: Record<string, ValidationStatus> = {
+  verified: 'valid',
+  likely_valid: 'valid',
+  catch_all: 'risky',
+  risky: 'risky', // BounceZero's binary verdict says invalid; we keep "may work" addresses apart from sure bounces
+  invalid: 'invalid',
+  disposable: 'invalid',
+  spamtrap: 'invalid',
+  unknown: 'unknown',
+  error: 'unknown',
+};
+
+function apiError(status: number, body: any) {
+  const msg = body?.error || body?.message || body?._text || `HTTP ${status}`;
+  const map: Record<number, [string, string]> = {
+    401: ['INVALID_API_KEY', 'Invalid API key — check it in Settings'],
+    402: ['NO_CREDITS', 'Not enough BounceZero credits'],
+    403: ['ACCOUNT_DISABLED', `BounceZero refused this key: ${msg}`],
+    429: ['RATE_LIMITED', 'BounceZero rate limit exceeded'],
+    400: ['INVALID_REQUEST', `BounceZero rejected the request: ${msg}`],
+    422: ['INVALID_REQUEST', `BounceZero rejected the request: ${msg}`],
+  };
+  const [code, message] = map[status] || ['PROVIDER_ERROR', `BounceZero error ${status}: ${msg}`];
+  return new ProviderError(code, message, { status, body });
+}
+
+const bouncezero: Validator = {
+  id: 'bouncezero',
+  name: 'BounceZero',
+  website: 'https://bouncezero.io',
+  docs: 'https://docs.bouncezero.io/',
+  keyHelp: 'BounceZero dashboard → API key (starts with bz_live_)',
+  options: [],
+
+  async validate(email, apiKey) {
+    const res = await httpJson(`${BASE}/verify`, {
+      method: 'POST',
+      headers: { 'X-API-Key': apiKey },
+      body: { email },
+      timeoutMs: 45_000,
+      retries: 0,
+    });
+    if (res.status !== 200) throw apiError(res.status, res.body);
+
+    const b = res.body || {};
+    const internal = String(b.metadata?.internal_classification || '');
+    const status: ValidationStatus =
+      INTERNAL[internal] ?? (b.metadata?.refunded ? 'unknown' : b.classification === 'valid' ? 'valid' : 'invalid');
+    return {
+      status,
+      detail: internal || b.risk_level || null,
+      score: typeof b.score === 'number' ? b.score : null,
+      raw: b,
+    };
+  },
+
+  async credits(apiKey) {
+    const res = await httpJson(`${BASE}/user/balance`, { headers: { 'X-API-Key': apiKey }, retries: 0 });
+    if (res.status !== 200) throw apiError(res.status, res.body);
+    const b = res.body || {};
+    return { credits: typeof b.credits_remaining === 'number' ? b.credits_remaining : null, plan: null };
+  },
+};
+
+export default bouncezero;

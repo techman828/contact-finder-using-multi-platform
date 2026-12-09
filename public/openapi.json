@@ -146,7 +146,14 @@
                       "verified": true,
                       "sources": [
                         "Prospeo"
-                      ]
+                      ],
+                      "validation": {
+                        "status": "valid",
+                        "by": "bouncezero",
+                        "detail": "verified",
+                        "score": 97,
+                        "checkedAt": "2026-12-09T10:15:00.000Z"
+                      }
                     }
                   ]
                 }
@@ -318,6 +325,48 @@
             "type": "array",
             "items": {
               "type": "string"
+            }
+          },
+          "validation": {
+            "description": "Present once an email validation service checked this address (when the account has a validator configured). Emails with status `invalid` are still listed, last, but don't make the search a success: a search whose only emails are invalid ends as `not_found`.",
+            "type": "object",
+            "nullable": true,
+            "required": [
+              "status",
+              "by",
+              "checkedAt"
+            ],
+            "properties": {
+              "status": {
+                "type": "string",
+                "enum": [
+                  "valid",
+                  "risky",
+                  "invalid",
+                  "unknown"
+                ],
+                "description": "valid: mailbox exists. risky: may be deliverable (catch-all, role address...). invalid: will bounce or must not be mailed. unknown: no validator could answer."
+              },
+              "by": {
+                "type": "string",
+                "nullable": true,
+                "description": "Validator that gave the verdict (e.g. emailvalidation, bouncezero); null when none could answer."
+              },
+              "detail": {
+                "type": "string",
+                "nullable": true,
+                "description": "Short reason from the validator, e.g. catch_all, role_based, invalid_mailbox."
+              },
+              "score": {
+                "type": "number",
+                "nullable": true,
+                "minimum": 0,
+                "maximum": 100
+              },
+              "checkedAt": {
+                "type": "string",
+                "format": "date-time"
+              }
             }
           }
         }

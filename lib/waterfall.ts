@@ -9,6 +9,10 @@
  *   POST /api/callbacks/...     handleCallback() stores the result, then after(advance) continues the chain.
  *   GET  /api/searches/:id      reconcile() times out overdue 'waiting' steps / interrupted 'running' steps
  *                               and resumes searches that stalled, so nothing hangs forever.
+ *
+ * Email validation runs inside advance(): before the stop rule is checked, emails that no validator has
+ * looked at yet are validated (searches.validating_at is the claim). Emails found invalid stay in the
+ * results, marked, but don't count toward the stop rule.
  */
 import { randomBytes } from 'node:crypto';
 import type { Sql, TransactionSql } from 'postgres';
@@ -16,8 +20,9 @@ import { db, jsonb } from './db';
 import { ProviderError, phoneKey } from './http';
 import { FAILOVER_CODES, getKey, keysForUse, recordKeyError, recordKeySuccess } from './keys';
 import { providerById } from './providers';
-import { getGeneralSettings, getProviderConfigs, resolvePublicUrl } from './settings';
-import type { CallbackContext, MergedContact, Provider, ProviderResult, ProviderStep, StopRule } from './types';
+import { type ProviderConfig, getGeneralSettings, getProviderConfigs, getValidatorConfigs, resolvePublicUrl } from './settings';
+import type { CallbackContext, Contact, EmailValidation, MergedContact, Provider, ProviderResult, ProviderStep, StopRule } from './types';
+import { activeValidators, isUsableEmail, validateEmails } from './validation';
 
 type Q = Sql | TransactionSql;
 
@@ -51,21 +56,40 @@ export function mergeResults(steps: StepLike[]) {
           if (!existing.sources.includes(source)) existing.sources.push(source);
           existing.verified ||= Boolean(c.verified);
           existing.type ||= c.type || null;
+          if (!existing.validation && c.validation) existing.validation = c.validation;
         } else {
-          map.set(k, { value: c.value, type: c.type || null, verified: Boolean(c.verified), sources: [source] });
+          map.set(k, {
+            value: c.value,
+            type: c.type || null,
+            verified: Boolean(c.verified),
+            sources: [source],
+            ...(c.validation ? { validation: c.validation } : {}),
+          });
         }
       }
     }
   }
-  // Verified first, otherwise waterfall order (Array.sort is stable).
-  const sort = (arr: MergedContact[]) => arr.sort((a, b) => Number(b.verified) - Number(a.verified));
+  // Validated first, then provider-verified, risky, unchecked, and invalid last; otherwise waterfall order (Array.sort is stable).
+  const sort = (arr: MergedContact[]) => arr.sort((a, b) => contactRank(a) - contactRank(b));
   return { fullName, headline, emails: sort([...emails.values()]), phones: sort([...phones.values()]) };
 }
 
+function contactRank(c: MergedContact) {
+  const v = c.validation?.status;
+  if (v === 'valid') return 0;
+  if (v === 'risky') return 2;
+  if (v === 'invalid') return 4;
+  return c.verified ? 1 : 3;
+}
+
+/** Emails that count as found: everything except those a validator called invalid. */
+export const usableEmails = (merged: { emails: MergedContact[] }) => merged.emails.filter(isUsableEmail);
+
 function isSatisfied(stopWhen: StopRule, merged: ReturnType<typeof mergeResults>) {
   if (stopWhen === 'never') return false;
-  if (stopWhen === 'email') return merged.emails.length > 0;
-  return merged.emails.length > 0 && merged.phones.length > 0;
+  const hasEmail = usableEmails(merged).length > 0;
+  if (stopWhen === 'email') return hasEmail;
+  return hasEmail && merged.phones.length > 0;
 }
 
 /** Recompute the search row's merged contacts/status from its steps. */
@@ -74,7 +98,7 @@ async function writeSearch(q: Q, searchId: number, final: boolean) {
     SELECT provider, status, emails, phones, person FROM provider_results
     WHERE search_id = ${searchId} ORDER BY position`) as unknown as (StepLike & { status: string })[];
   const merged = mergeResults(steps);
-  const has = merged.emails.length + merged.phones.length > 0;
+  const has = usableEmails(merged).length + merged.phones.length > 0;
   const anyError = steps.some((s) => s.status === 'error' || s.status === 'timeout');
   const status = !final ? 'running' : has ? 'done' : anyError ? 'error' : 'not_found';
   await q`
@@ -146,20 +170,31 @@ export async function advance(searchId: number): Promise<void> {
   if (!owner) return;
   const userId = owner.user_id as number;
   // A search without an owner (shouldn't happen) has no keys, so its steps are skipped.
-  const [configs, general] = userId != null
-    ? await Promise.all([getProviderConfigs(userId), getGeneralSettings(userId)])
-    : [[], { stopWhen: 'email' as StopRule, publicUrl: '' }];
+  const [configs, validatorConfigs, general] = userId != null
+    ? await Promise.all([getProviderConfigs(userId), getValidatorConfigs(userId), getGeneralSettings(userId)])
+    : [[], [], { stopWhen: 'email' as StopRule, publicUrl: '' }];
   const publicUrl = resolvePublicUrl(general);
+  const canValidate = activeValidators(validatorConfigs).length > 0;
 
   for (;;) {
-    const claim: Claim | 'again' | null = await sql.begin(async (tx) => {
-      const [s] = await tx`SELECT id, status, stop_when, linkedin_url FROM searches WHERE id = ${searchId} FOR UPDATE`;
-      if (!s || s.status !== 'running') return null;
+    const claim: Claim | 'validate' | 'again' | null = await sql.begin(async (tx) => {
+      const [s] = await tx`
+        SELECT id, status, stop_when, linkedin_url,
+          COALESCE(validating_at > now() - make_interval(secs => ${STALE_RUNNING_SEC}), false) AS validating
+        FROM searches WHERE id = ${searchId} FOR UPDATE`;
+      if (!s || s.validating) return null; // missing, or another call is validating its emails
 
       const steps = (await tx`
         SELECT id, provider, status, emails, phones, person FROM provider_results
         WHERE search_id = ${searchId} ORDER BY position`) as unknown as (StepLike & { id: number; status: string })[];
       if (steps.some((r) => r.status === 'running' || r.status === 'waiting')) return null; // someone else is on it
+
+      // Validate new emails before deciding anything. This also runs for a finished search that got a late result.
+      if (canValidate && steps.some((r) => (r.emails || []).some((c) => !c.validation))) {
+        await tx`UPDATE searches SET validating_at = now() WHERE id = ${searchId}`;
+        return 'validate';
+      }
+      if (s.status !== 'running') return null;
 
       const merged = mergeResults(steps);
       const next = steps.find((r) => r.status === 'pending');
@@ -188,18 +223,73 @@ export async function advance(searchId: number): Promise<void> {
         userId,
         provider: next.provider,
         linkedinUrl: s.linkedin_url,
-        need: { email: merged.emails.length === 0, phone: merged.phones.length === 0 },
+        need: { email: usableEmails(merged).length === 0, phone: merged.phones.length === 0 },
         token,
       };
     });
 
     if (claim === null) return;
     if (claim === 'again') continue;
+    if (claim === 'validate') {
+      await validateSearchEmails(sql, searchId, userId, validatorConfigs);
+      continue;
+    }
 
     const waiting = await runStep(sql, claim, configs.find((c) => c.id === claim.provider)!, publicUrl);
     if (waiting) return; // the callback will resume the chain
     await writeSearch(sql, searchId, false); // let the UI show contacts as each provider answers
   }
+}
+
+/**
+ * Validate every email of the search that has no verdict yet (claimed with searches.validating_at), store
+ * the verdicts on the steps' emails and refresh the search row. An email found by several providers is checked once.
+ */
+async function validateSearchEmails(sql: Sql, searchId: number, userId: number, validatorConfigs: ProviderConfig[]) {
+  try {
+    const rows = (await sql`SELECT emails FROM provider_results WHERE search_id = ${searchId}`) as unknown as { emails: Contact[] }[];
+    const known = new Map<string, EmailValidation>();
+    const todo: string[] = [];
+    for (const c of rows.flatMap((r) => r.emails || [])) {
+      if (c.validation) known.set(c.value.toLowerCase(), c.validation);
+    }
+    for (const c of rows.flatMap((r) => r.emails || [])) {
+      if (!c.validation && !known.has(c.value.toLowerCase())) todo.push(c.value);
+    }
+
+    const outcomes = await validateEmails(userId, todo, validatorConfigs);
+    for (const [k, o] of outcomes) known.set(k, o.validation);
+    // Every email gets a verdict, so advance() never claims the same work again (e.g. keys were deleted meanwhile).
+    for (const e of todo) {
+      if (!known.has(e.toLowerCase())) {
+        known.set(e.toLowerCase(), { status: 'unknown', by: null, detail: 'No validator could check this email', score: null, checkedAt: new Date().toISOString() });
+      }
+    }
+
+    await sql.begin(async (tx) => {
+      await tx`SELECT id FROM searches WHERE id = ${searchId} FOR UPDATE`; // same lock order as advance(): search, then steps
+      const steps = (await tx`
+        SELECT id, emails FROM provider_results WHERE search_id = ${searchId} FOR UPDATE`) as unknown as { id: number; emails: Contact[] }[];
+      for (const step of steps) {
+        let changed = false;
+        const emails = (step.emails || []).map((c) => {
+          const v = c.validation ? null : known.get(c.value.toLowerCase());
+          if (!v) return c;
+          changed = true;
+          return { ...c, validation: v };
+        });
+        if (changed) await tx`UPDATE provider_results SET emails = ${jsonb(emails)}::jsonb WHERE id = ${step.id}`;
+      }
+      if (outcomes.size) {
+        const raw = Object.fromEntries([...outcomes].map(([k, o]) => [k, o.raw]));
+        await tx`UPDATE searches SET validation_raw = COALESCE(validation_raw, '{}'::jsonb) || ${jsonb(raw)}::jsonb WHERE id = ${searchId}`;
+      }
+    });
+  } finally {
+    await sql`UPDATE searches SET validating_at = NULL WHERE id = ${searchId}`;
+  }
+  const [s] = await sql`SELECT status FROM searches WHERE id = ${searchId}`;
+  if (s) await writeSearch(sql, searchId, s.status !== 'running');
 }
 
 const errorMessage = (err: any) => `${err?.code ? `[${err.code}] ` : ''}${err?.message ?? err}`;
@@ -294,8 +384,9 @@ interface CallbackStep {
 /**
  * Store a provider's webhook payload (per-step URL /api/callbacks/<provider>/<token>). Returns:
  *   { ok: false }                     unknown token (respond 404)
- *   { ok: true, resume: searchId }    the chain was waiting on this — call advance(searchId)
- *   { ok: true }                      stored (late result), still waiting for a later stage, or already handled
+ *   { ok: true, resume: searchId }    the chain was waiting on this, or a late result arrived — call advance(searchId)
+ *                                     (it continues the chain and/or validates the new emails)
+ *   { ok: true }                      still waiting for a later stage, or already handled
  */
 export async function handleCallback(providerId: string, token: string, body: unknown): Promise<{ ok: boolean; resume?: number }> {
   const provider = providerById[providerId];
@@ -317,7 +408,7 @@ async function callbackContext(sql: Sql, provider: Provider, step: CallbackStep)
     linkedinUrl: s?.linkedin_url ?? '',
     apiKey: key?.api_key ?? '',
     options: cfg?.options ?? {},
-    need: { email: !s?.emails?.length, phone: !s?.phones?.length },
+    need: { email: !(s?.emails ?? []).some(isUsableEmail), phone: !s?.phones?.length },
     previous: step.raw,
     final: step.status !== 'waiting',
   };
@@ -367,9 +458,10 @@ async function applyCallback(sql: Sql, provider: Provider, step: CallbackStep, b
 
   if (step.status === 'waiting') return { ok: true, resume: step.search_id };
   if (step.status === 'timeout') {
-    // Late result: fold it into the (possibly finished) search.
+    // Late result: fold it into the (possibly finished) search, then let advance() validate its emails.
     const [s] = await sql`SELECT status FROM searches WHERE id = ${step.search_id}`;
     if (s) await writeSearch(sql, step.search_id, s.status !== 'running');
+    return { ok: true, resume: step.search_id };
   }
   // 'running': advance() is still in flight for this step and will continue on its own.
   return { ok: true };
@@ -403,6 +495,7 @@ export async function reconcile(searchId?: number, userId?: number): Promise<num
   const stalled = await sql`
     SELECT s.id FROM searches s
     WHERE s.status = 'running' AND s.id = ANY(${ids}::int[])
+      AND (s.validating_at IS NULL OR s.validating_at < now() - make_interval(secs => ${STALE_RUNNING_SEC}))
       AND NOT EXISTS (
         SELECT 1 FROM provider_results p WHERE p.search_id = s.id AND p.status IN ('running', 'waiting'))`;
   return stalled.map((r) => r.id as number);

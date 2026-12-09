@@ -24,7 +24,7 @@ export default function SearchView() {
   qRef.current = q;
 
   const providerName = useCallback(
-    (id: string) => settings?.providers.find((p) => p.id === id)?.name || id,
+    (id: string) => [...(settings?.providers ?? []), ...(settings?.validators ?? [])].find((p) => p.id === id)?.name || id,
     [settings]
   );
 

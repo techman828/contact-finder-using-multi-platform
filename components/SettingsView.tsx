@@ -13,23 +13,28 @@ const TYPING_DELAY = 800;
 
 type SaveStatus = 'idle' | 'pending' | 'saving' | 'saved' | 'error';
 
+type Kind = 'providers' | 'validators';
+
+const toDraft = (p: PublicProvider): Draft => ({ ...p, options: { ...p.options }, keys: p.keys.map(draftFromPublic) });
+
+const serviceBody = (drafts: Draft[]) =>
+  drafts.map((d) => ({
+    id: d.id,
+    enabled: d.enabled,
+    options: d.options,
+    keys: d.keys.map((k) => (k.id ? { id: k.id, label: k.label, enabled: k.enabled } : { label: k.label, enabled: k.enabled, apiKey: k.apiKey })),
+  }));
+
 interface Snapshot {
   drafts: Draft[];
+  validators: Draft[];
   stopWhen: StopRule;
   publicUrl: string;
   rev: number;
 }
 
-function toBody({ drafts, stopWhen, publicUrl }: Snapshot) {
-  return {
-    general: { stopWhen, publicUrl },
-    providers: drafts.map((d) => ({
-      id: d.id,
-      enabled: d.enabled,
-      options: d.options,
-      keys: d.keys.map((k) => (k.id ? { id: k.id, label: k.label, enabled: k.enabled } : { label: k.label, enabled: k.enabled, apiKey: k.apiKey })),
-    })),
-  };
+function toBody({ drafts, validators, stopWhen, publicUrl }: Snapshot) {
+  return { general: { stopWhen, publicUrl }, providers: serviceBody(drafts), validators: serviceBody(validators) };
 }
 
 /**
@@ -37,10 +42,10 @@ function toBody({ drafts, stopWhen, publicUrl }: Snapshot) {
  * The server returns each provider's keys in the order they were sent, so sent key i ↔ returned key i —
  * that is how newly created keys pick up their database id.
  */
-function mergeSaved(current: Draft[], sent: Draft[], saved: PublicSettings): Draft[] {
+function mergeSaved(current: Draft[], sent: Draft[], saved: PublicProvider[]): Draft[] {
   const fresh = new Map<string, PublicKey>();
   for (const d of sent) {
-    const returned = saved.providers.find((p) => p.id === d.id)?.keys ?? [];
+    const returned = saved.find((p) => p.id === d.id)?.keys ?? [];
     d.keys.forEach((k, i) => returned[i] && fresh.set(k.uid, returned[i]));
   }
   return current.map((d) => ({
@@ -82,6 +87,7 @@ function OptionField({ def, value, onChange }: { def: OptionDef; value: Options[
 export default function SettingsView() {
   const [data, setData] = useState<PublicSettings | null>(null);
   const [drafts, setDrafts] = useState<Draft[]>([]);
+  const [validators, setValidators] = useState<Draft[]>([]);
   const [stopWhen, setStopWhen] = useState<StopRule>('email_and_phone');
   const [publicUrl, setPublicUrl] = useState('');
   const [status, setStatus] = useState<SaveStatus>('idle');
@@ -94,14 +100,15 @@ export default function SettingsView() {
   const inFlight = useRef(false);
   const timer = useRef<ReturnType<typeof setTimeout>>(undefined);
   const timerPending = useRef(false);
-  const latest = useRef<Snapshot>({ drafts, stopWhen, publicUrl, rev });
-  latest.current = { drafts, stopWhen, publicUrl, rev };
+  const latest = useRef<Snapshot>({ drafts, validators, stopWhen, publicUrl, rev });
+  latest.current = { drafts, validators, stopWhen, publicUrl, rev };
 
   useEffect(() => {
     api<PublicSettings>('/api/settings')
       .then((s) => {
         setData(s);
-        setDrafts(s.providers.map((p) => ({ ...p, options: { ...p.options }, keys: p.keys.map(draftFromPublic) })));
+        setDrafts(s.providers.map(toDraft));
+        setValidators(s.validators.map(toDraft));
         setStopWhen(s.general.stopWhen);
         setPublicUrl(s.general.publicUrl || '');
       })
@@ -124,7 +131,8 @@ export default function SettingsView() {
       ok = true;
       savedRev.current = snap.rev;
       setData(s);
-      setDrafts((cur) => mergeSaved(cur, snap.drafts, s));
+      setDrafts((cur) => mergeSaved(cur, snap.drafts, s.providers));
+      setValidators((cur) => mergeSaved(cur, snap.validators, s.validators));
       setError(null);
     } catch (e: any) {
       setError(e.message);
@@ -175,19 +183,63 @@ export default function SettingsView() {
     setRev((r) => r + 1);
   };
 
-  const update = (id: string, patch: Partial<Draft>, opts: KeyChangeOpts = {}) => {
-    setDrafts((ds) => ds.map((d) => (d.id === id ? { ...d, ...patch } : d)));
+  const setList = (kind: Kind) => (kind === 'providers' ? setDrafts : setValidators);
+
+  const update = (kind: Kind, id: string, patch: Partial<Draft>, opts: KeyChangeOpts = {}) => {
+    setList(kind)((ds) => ds.map((d) => (d.id === id ? { ...d, ...patch } : d)));
     if (!opts.silent) touch(opts.typing);
   };
 
-  const move = (i: number, dir: -1 | 1) => {
-    setDrafts((ds) => {
+  const move = (kind: Kind, i: number, dir: -1 | 1) => {
+    setList(kind)((ds) => {
       const next = [...ds];
       [next[i], next[i + dir]] = [next[i + dir], next[i]];
       return next;
     });
     touch();
   };
+
+  const serviceCard = (kind: Kind, d: Draft, i: number, count: number) => (
+    <div key={d.id} className={`card provider ${d.enabled ? '' : 'disabled'}`}>
+      <div className="head">
+        <div className="order">
+          <button className="icon-btn" disabled={i === 0} onClick={() => move(kind, i, -1)} title="Move up">▲</button>
+          <button className="icon-btn" disabled={i === count - 1} onClick={() => move(kind, i, 1)} title="Move down">▼</button>
+        </div>
+        <div className="pos">{i + 1}</div>
+        <div>
+          <div className="title">{d.name}</div>
+          <div className="links">
+            <a href={d.website} target="_blank" rel="noopener noreferrer">website</a> ·{' '}
+            <a href={d.docs} target="_blank" rel="noopener noreferrer">API docs</a>
+          </div>
+        </div>
+        <div className="spacer" />
+        <label className="switch" title="Enabled">
+          <input type="checkbox" checked={d.enabled} onChange={(e) => update(kind, d.id, { enabled: e.target.checked })} />
+          <span />
+        </label>
+      </div>
+
+      <KeyList
+        providerId={d.id}
+        providerName={d.name}
+        keyHelp={d.keyHelp}
+        canCheckCredits={d.canCheckCredits}
+        keys={d.keys}
+        onChange={(keys, opts) => update(kind, d.id, { keys }, opts)}
+      />
+
+      {d.optionDefs.map((def) => (
+        <OptionField
+          key={def.key}
+          def={def}
+          value={d.options[def.key]}
+          onChange={(v) => update(kind, d.id, { options: { ...d.options, [def.key]: v } }, { typing: def.type !== 'boolean' })}
+        />
+      ))}
+    </div>
+  );
 
   if (!data) return error ? <p className="error">{error}</p> : <p className="muted">Loading…</p>;
 
@@ -233,47 +285,18 @@ export default function SettingsView() {
         </label>}
       </div>
 
-      {drafts.map((d, i) => (
-        <div key={d.id} className={`card provider ${d.enabled ? '' : 'disabled'}`}>
-          <div className="head">
-            <div className="order">
-              <button className="icon-btn" disabled={i === 0} onClick={() => move(i, -1)} title="Move up">▲</button>
-              <button className="icon-btn" disabled={i === drafts.length - 1} onClick={() => move(i, 1)} title="Move down">▼</button>
-            </div>
-            <div className="pos">{i + 1}</div>
-            <div>
-              <div className="title">{d.name}</div>
-              <div className="links">
-                <a href={d.website} target="_blank" rel="noopener noreferrer">website</a> ·{' '}
-                <a href={d.docs} target="_blank" rel="noopener noreferrer">API docs</a>
-              </div>
-            </div>
-            <div className="spacer" />
-            <label className="switch" title="Enabled">
-              <input type="checkbox" checked={d.enabled} onChange={(e) => update(d.id, { enabled: e.target.checked })} />
-              <span />
-            </label>
-          </div>
+      {drafts.map((d, i) => serviceCard('providers', d, i, drafts.length))}
 
-          <KeyList
-            providerId={d.id}
-            providerName={d.name}
-            keyHelp={d.keyHelp}
-            canCheckCredits={d.canCheckCredits}
-            keys={d.keys}
-            onChange={(keys, opts) => update(d.id, { keys }, opts)}
-          />
-
-          {d.optionDefs.map((def) => (
-            <OptionField
-              key={def.key}
-              def={def}
-              value={d.options[def.key]}
-              onChange={(v) => update(d.id, { options: { ...d.options, [def.key]: v } }, { typing: def.type !== 'boolean' })}
-            />
-          ))}
-        </div>
-      ))}
+      <div className="card">
+        <h2>Email validation</h2>
+        <p className="muted">
+          Every email a provider finds is checked by the first validator below that is enabled and has an API key. If it
+          can&apos;t answer (out of credits, error, or an &quot;unknown&quot; result), the next one is tried. Emails found invalid stay
+          in the results, struck through, but don&apos;t count toward the stop rule, so the search keeps looking for a working
+          email. With no validator set up, emails are not validated.
+        </p>
+      </div>
+      {validators.map((d, i) => serviceCard('validators', d, i, validators.length))}
 
       {error && <p className="error">Couldn't save: {error}</p>}
       <div className={`autosave ${status}`} role="status" aria-live="polite">

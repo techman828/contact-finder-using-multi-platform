@@ -1,7 +1,7 @@
 'use client';
 
 import { profileSlug } from '@/lib/linkedin';
-import type { MergedContact, Search, StepStatus } from '@/lib/types';
+import type { EmailValidation, MergedContact, Search, StepStatus, ValidationStatus } from '@/lib/types';
 
 const STEP_LABEL: Record<StepStatus, string> = {
   pending: 'waiting',
@@ -14,14 +14,44 @@ const STEP_LABEL: Record<StepStatus, string> = {
   skipped: 'skipped',
 };
 
-function ContactRow({ c, kind, onCopy }: { c: MergedContact; kind: 'email' | 'phone'; onCopy: (v: string) => void }) {
+const VALIDATION: Record<ValidationStatus, [label: string, cls: string]> = {
+  valid: ['valid', 'ok'],
+  risky: ['risky', 'warn'],
+  invalid: ['invalid', 'err'],
+  unknown: ['not validated', ''],
+};
+
+function validationTitle(v: EmailValidation, providerName: (id: string) => string) {
+  return [
+    v.by ? `Checked by ${providerName(v.by)}` : 'No validator could check this email',
+    v.detail && v.detail.replace(/_/g, ' '),
+    v.score != null && `score ${v.score}/100`,
+  ].filter(Boolean).join(' · ');
+}
+
+function ContactRow({
+  c,
+  kind,
+  onCopy,
+  providerName,
+}: {
+  c: MergedContact;
+  kind: 'email' | 'phone';
+  onCopy: (v: string) => void;
+  providerName: (id: string) => string;
+}) {
   const href = kind === 'email' ? `mailto:${c.value}` : `tel:${c.value.replace(/[^\d+]/g, '')}`;
+  const v = c.validation;
   return (
-    <div className="contact">
+    <div className={`contact ${v?.status === 'invalid' ? 'invalid' : ''}`}>
       <div className="meta">
         <a className="value" href={href}>{c.value}</a>
         {c.type && <span className="chip">{c.type}</span>}
-        {c.verified && <span className="chip ok">verified</span>}
+        {v ? (
+          <span className={`chip ${VALIDATION[v.status][1]}`} title={validationTitle(v, providerName)}>{VALIDATION[v.status][0]}</span>
+        ) : (
+          c.verified && <span className="chip ok">verified</span>
+        )}
         {c.sources.map((s) => <span key={s} className="chip">{s}</span>)}
       </div>
       <button className="btn small ghost" onClick={() => onCopy(c.value)}>Copy</button>
@@ -44,11 +74,13 @@ export default function ResultCard({
   const steps = s.providers || [];
   const list = (items: MergedContact[], kind: 'email' | 'phone') =>
     items.length ? (
-      items.map((c) => <ContactRow key={c.value} c={c} kind={kind} onCopy={onCopy} />)
+      items.map((c) => <ContactRow key={c.value} c={c} kind={kind} onCopy={onCopy} providerName={providerName} />)
     ) : (
       <div className="none">{running ? 'Searching…' : 'Not found'}</div>
     );
   const msgs = steps.filter((p) => p.message && p.status !== 'skipped');
+  const validated = s.emails.filter((e) => e.validation);
+  const invalid = validated.filter((e) => e.validation!.status === 'invalid').length;
 
   return (
     <article className="card" aria-live="polite">
@@ -66,7 +98,17 @@ export default function ResultCard({
       </div>
 
       <div className="contacts">
-        <div><h3>Emails</h3>{list(s.emails, 'email')}</div>
+        <div>
+          <h3>
+            Emails
+            {validated.length > 0 && (
+              <a className="raw" href={`/api/searches/${s.id}/raw/validation`} target="_blank" title="Raw email validation responses">
+                validation{invalid ? ` · ${invalid} invalid` : ''}
+              </a>
+            )}
+          </h3>
+          {list(s.emails, 'email')}
+        </div>
         <div><h3>Phones</h3>{list(s.phones, 'phone')}</div>
       </div>
 

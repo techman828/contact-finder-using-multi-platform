@@ -2,6 +2,7 @@ import { after, NextResponse } from 'next/server';
 import { db } from '@/lib/db';
 import { requireIntegrationKey } from '@/lib/integration-keys';
 import { handle, intParam } from '@/lib/route';
+import { isUsableEmail } from '@/lib/validation';
 import { advance, reconcile } from '@/lib/waterfall';
 
 export const maxDuration = 300;
@@ -18,6 +19,7 @@ export const GET = handle(async (req: Request, { params }: { params: Promise<{ i
   if (search.status === 'running' && (await reconcile(id)).length) {
     after(() => advance(id).catch((err) => console.error(`[search ${id}] advance failed`, err)));
   }
-  const status = search.status === 'done' && !search.emails.length ? 'not_found' : search.status;
+  // Emails a validator found invalid are listed (marked) but don't make the search a success.
+  const status = search.status === 'done' && !search.emails.some(isUsableEmail) ? 'not_found' : search.status;
   return NextResponse.json({ ...search, status }, { headers: { 'Cache-Control': 'no-store' } });
 });

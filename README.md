@@ -51,6 +51,7 @@ GET  /api/searches/:id        UI polls every 1.5s; also times out overdue callba
 - **Saves credits.** Later providers are skipped once the rule is met. Prospeo is only asked to reveal a mobile number (10 credits) if no phone has been found yet.
 - **Multiple API keys per platform.** Keys are tried top to bottom. If a key is out of credits, invalid, disabled or rate-limited, the same platform is retried immediately with the next key, and the search records which key answered. Keys that ran out or failed in the last 24h (or are known to have 0 credits) are moved to the end of the order automatically, so they don't waste time on later searches. A key that recovers is used again as soon as it succeeds or passes a credit check.
 - **Merged results.** Contacts are de-duplicated, and each one shows which providers found it, plus a *verified* badge when available.
+- **Email validation.** If you add an email validation service in Settings, every email found is checked before the stop rule is applied. See [Email validation](#email-validation).
 - **Robust.** A late callback is still saved to history. A step killed by the function time limit is marked *interrupted* and the waterfall continues. Running `advance()` concurrently is safe because of the row lock.
 - **History.** Searchable and paginated. Click a row to reopen it, view each provider's raw API response, or **Export CSV**.
 
@@ -74,6 +75,27 @@ Apify isn't a contact database. It runs an *Actor* (a scraper) from the Apify St
 2. To use another Actor, set *Actor ID* (`user/actor-name`, from its Store URL) and *Actor input* to the JSON that Actor expects. Put `{{linkedinUrl}}` or `{{slug}}` where the profile goes, e.g. `{"username": "{{slug}}", "includeEmail": true}`. Emails and phones are read from the usual output fields (`email`, `emails`, `mobileNumber`, `phone`, `phoneNumbers`, …).
 3. Runs are capped at one result (`maxItems=1`) and at *Run time limit* seconds.
 
+## Email validation
+
+*Settings → Email validation* lists the validation services: emailvalidation.io and BounceZero. Add API keys and reorder them the same way as the finders. Several keys per service work, with the same failover.
+
+- **When.** Inside the waterfall, right after a provider returns emails and before the stop rule is checked. An email found by several providers is checked once. Late webhook results are checked too.
+- **Which service.** The first enabled service with a key. If it can't answer (key out of credits, invalid or rate-limited → next key; other error or an *unknown* result → next service), the next one is tried.
+- **Verdicts.** `valid`, `risky` (catch-all, role address, …), `invalid` (bounces, disposable, spam trap) or `unknown` (no service could answer). The result card shows the verdict as a badge on each email. Hover it to see the reason. The *validation* link next to *Emails* shows the raw responses.
+- **Invalid emails** stay in the results, struck through and listed last, but don't count as found. The stop rule ignores them, Hunter's "skip when an email was found" ignores them, and a search whose only emails are invalid (and no phone) ends as *not found*. The CSV export puts them in a separate *Invalid emails* column. `unknown` emails count as found, so a validator outage doesn't make every search run every provider.
+- With no validation service set up, nothing changes.
+
+| | emailvalidation.io | BounceZero |
+|---|---|---|
+| Endpoint | `GET https://api.emailvalidation.io/v1/info?email=…` | `POST https://api.bouncezero.io/api/v1/verify` `{ email }` |
+| Auth header | `apikey` | `X-API-Key` |
+| Verdict mapping | `status`: valid → valid · catch_all, risky → risky · invalid, do_not_mail, spamtrap, abuse → invalid · unknown → unknown | `metadata.internal_classification`: verified, likely_valid → valid · catch_all, risky → risky · invalid, disposable, spamtrap → invalid · unknown, error → unknown |
+| Cost | 1 request for a definite answer. *unknown* is free within a fair-use allowance | 1 credit, refunded when the address couldn't be verified |
+| Options | Catch-all detection (plan-dependent), SMTP time limit (3–60s, default 20) | — |
+| Credits check | `GET /v1/status` (monthly quota + credit packs) | `GET /api/v1/user/balance` |
+
+To add another service, create `lib/validators/<id>.ts` exporting a `Validator` (see `lib/types.ts`) and add it to `lib/validators/index.ts`.
+
 ## Adding another platform
 
 1. Create `lib/providers/<id>.ts` that exports a `Provider` (see `lib/types.ts`; `prospeo.ts` is the simplest template):
@@ -92,6 +114,8 @@ app/                     pages ((app)/ = signed-in pages, /login, /register, /pe
 components/              React client components (SearchView, ResultCard, SettingsView)
 lib/waterfall.ts         the resumable waterfall engine
 lib/providers/           one file per platform + registry
+lib/validators/          one file per email validation service + registry
+lib/validation.ts        runs the validators (order, key failover, unknown → next service)
 lib/settings.ts          provider order / options (stored in Postgres)
 lib/keys.ts              API keys per provider: ordering, failover, health (credits / last error)
 lib/searches.ts          history queries (per user)
@@ -109,7 +133,7 @@ TEST_DATABASE_URL=postgres://postgres:pg@localhost:55432/contacts_test npm test 
 npm run typecheck
 ```
 
-The engine tests cover key failover and demotion, saving the key list (add, rename, reorder, delete, reject duplicates, raw keys never exposed), migration from the old single-key setting, the stop rule, the fall-through to the next provider, error handling, the callback-then-resume flow, a callback arriving before the provider's 201 response, timeouts with late results, concurrent `advance()` calls, interrupted steps, and history search and paging.
+The engine tests cover email validation (invalid emails don't stop the waterfall, fallback to the next validator, an email found twice is checked once, the validation claim, late results), key failover and demotion, saving the key list (add, rename, reorder, delete, reject duplicates, raw keys never exposed), migration from the old single-key setting, the stop rule, the fall-through to the next provider, error handling, the callback-then-resume flow, a callback arriving before the provider's 201 response, timeouts with late results, concurrent `advance()` calls, interrupted steps, and history search and paging.
 
 ## Email finder API
 

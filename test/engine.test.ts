@@ -23,14 +23,30 @@ describe.skipIf(!url)('waterfall engine (postgres)', async () => {
 
   let calls: { url: string; body: any; key: string }[] = [];
   type Handler = (body: any, key: string) => Response;
-  function mockFetch(handlers: { signalhire?: Handler; prospeo?: Handler; apify?: Handler }) {
+  function mockFetch(handlers: {
+    signalhire?: Handler;
+    prospeo?: Handler;
+    apify?: Handler;
+    emailvalidation?: (email: string, key: string) => Response;
+    bouncezero?: Handler;
+  }) {
     calls = [];
     vi.stubGlobal('fetch', async (u: string, init: RequestInit) => {
       const body = init.body ? JSON.parse(String(init.body)) : undefined;
       const h0 = (init.headers || {}) as Record<string, string>;
-      const key = h0.apikey || h0['X-KEY'] || h0.Authorization;
+      const key = h0.apikey || h0['X-KEY'] || h0['X-API-Key'] || h0.Authorization;
       calls.push({ url: u, body, key });
-      const h = u.includes('signalhire') ? handlers.signalhire : u.includes('apify') ? handlers.apify : handlers.prospeo;
+      if (u.includes('emailvalidation.io')) {
+        if (!handlers.emailvalidation) throw new Error(`unexpected fetch ${u}`);
+        return handlers.emailvalidation(new URL(u).searchParams.get('email')!, key);
+      }
+      const h = u.includes('signalhire')
+        ? handlers.signalhire
+        : u.includes('apify')
+          ? handlers.apify
+          : u.includes('bouncezero')
+            ? handlers.bouncezero
+            : handlers.prospeo;
       if (!h) throw new Error(`unexpected fetch ${u}`);
       return h(body, key);
     });
@@ -40,7 +56,15 @@ describe.skipIf(!url)('waterfall engine (postgres)', async () => {
   const USER = { id: 0, role: 'admin' };
 
   async function configure(
-    opts: { publicUrl?: string; stopWhen?: string; prospeoEnabled?: boolean; shKeys?: string[]; prKeys?: string[] } = {}
+    opts: {
+      publicUrl?: string;
+      stopWhen?: string;
+      prospeoEnabled?: boolean;
+      shKeys?: string[];
+      prKeys?: string[];
+      /** Email validators in order, with their keys. None by default. */
+      validators?: { id: string; keys: string[] }[];
+    } = {}
   ) {
     const sql = await db();
     await sql`DELETE FROM api_keys`; // fresh key health for every test
@@ -60,6 +84,11 @@ describe.skipIf(!url)('waterfall engine (postgres)', async () => {
           keys: (opts.prKeys ?? ['PR-key-0001']).map((k, i) => ({ label: `PR ${i + 1}`, apiKey: k })),
         },
       ],
+      validators: (opts.validators ?? []).map((v) => ({
+        id: v.id,
+        enabled: true,
+        keys: v.keys.map((k, i) => ({ label: `${v.id} ${i + 1}`, apiKey: k })),
+      })),
     });
   }
 
@@ -193,7 +222,7 @@ describe.skipIf(!url)('waterfall engine (postgres)', async () => {
     expect(s.providers!.map((p) => p.status)).toEqual(['timeout', 'not_found']);
     expect(s.status).toBe('error');
 
-    expect(await handleCallback('signalhire', token, shSuccess([EMAIL]))).toEqual({ ok: true });
+    expect(await handleCallback('signalhire', token, shSuccess([EMAIL]))).toEqual({ ok: true, resume: id });
     s = (await getSearch(USER.id, id))!;
     expect(s.providers![0].status).toBe('found');
     expect(s.providers![0].message).toMatch(/after the wait time/);
@@ -391,5 +420,126 @@ describe.skipIf(!url)('waterfall engine (postgres)', async () => {
     expect(s.phones.map((e) => e.value)).toEqual(['+1 555 0100']);
     const [row] = await sql`SELECT status, api_key_label FROM provider_results WHERE search_id = ${id}`;
     expect(row).toEqual({ status: 'found', api_key_label: 'AP' });
+  });
+
+  // ------------------------------------------------------------------ email validation
+
+  const bz = (internal: string, classification = internal === 'verified' ? 'valid' : 'invalid') =>
+    json(200, { score: classification === 'valid' ? 97 : 3, classification, metadata: { internal_classification: internal } });
+  const prospeoEmail = (email: string) => () => json(200, { error: false, person: { email: { email, status: 'VERIFIED' } } });
+
+  it('validates found emails: an invalid email is kept, marked, and does not stop the waterfall', async () => {
+    await configure({ stopWhen: 'email', validators: [{ id: 'bouncezero', keys: ['bz_live_0001'] }] });
+    mockFetch({
+      signalhire: () => json(200, shSuccess([EMAIL])),
+      prospeo: prospeoEmail('jane.doe@acme.com'),
+      bouncezero: (body) => bz(body.email === 'jane@acme.com' ? 'invalid' : 'verified'),
+    });
+    const id = await createSearch(USER.id, 'https://www.linkedin.com/in/jane');
+    await advance(id);
+    const s = (await getSearch(USER.id, id))!;
+    expect(calls.map((c) => new URL(c.url).hostname)).toEqual(['www.signalhire.com', 'api.bouncezero.io', 'api.prospeo.io', 'api.bouncezero.io']);
+    expect(s.status).toBe('done');
+    expect(s.providers!.map((p) => p.status)).toEqual(['found', 'found']);
+    expect(s.emails.map((e) => [e.value, e.validation?.status, e.validation?.by])).toEqual([
+      ['jane.doe@acme.com', 'valid', 'bouncezero'],
+      ['jane@acme.com', 'invalid', 'bouncezero'],
+    ]);
+    expect(s.emails[0].validation?.score).toBe(97);
+    expect(s.providers![0].emails[0].validation?.status).toBe('invalid');
+
+    const sql = await db();
+    const [row] = await sql`SELECT validating_at, validation_raw FROM searches WHERE id = ${id}`;
+    expect(row.validating_at).toBeNull();
+    expect(Object.keys(row.validation_raw).sort()).toEqual(['jane.doe@acme.com', 'jane@acme.com']);
+  });
+
+  it('only invalid emails and no phone: the search is not a success', async () => {
+    await configure({ stopWhen: 'email', prospeoEnabled: false, validators: [{ id: 'bouncezero', keys: ['bz_live_0001'] }] });
+    mockFetch({ signalhire: () => json(200, shSuccess([EMAIL])), bouncezero: () => bz('invalid') });
+    const id = await createSearch(USER.id, 'https://www.linkedin.com/in/jane');
+    await advance(id);
+    const s = (await getSearch(USER.id, id))!;
+    expect(s.status).toBe('not_found');
+    expect(s.emails).toHaveLength(1);
+  });
+
+  it('falls back to the next validator when one is out of quota, and checks a repeated email once', async () => {
+    await configure({
+      validators: [
+        { id: 'emailvalidation', keys: ['EV-key-0001'] },
+        { id: 'bouncezero', keys: ['bz_live_0001'] },
+      ],
+    });
+    mockFetch({
+      signalhire: () => json(200, shSuccess([EMAIL])),
+      prospeo: () => json(200, { error: false, person: { email: { email: 'JANE@acme.com', status: 'VERIFIED' }, mobile: { mobile: '+14155550100', status: 'VERIFIED' } } }),
+      emailvalidation: () => json(429, { message: 'used', error: { code: 'quota_exceeded' } }),
+      bouncezero: () => bz('verified'),
+    });
+    const id = await createSearch(USER.id, 'https://www.linkedin.com/in/jane');
+    await advance(id);
+    const s = (await getSearch(USER.id, id))!;
+    expect(s.status).toBe('done');
+    expect(calls.filter((c) => c.url.includes('emailvalidation.io'))).toHaveLength(1);
+    expect(calls.filter((c) => c.url.includes('bouncezero'))).toHaveLength(1);
+    expect(s.emails).toHaveLength(1);
+    expect(s.emails[0].validation).toMatchObject({ status: 'valid', by: 'bouncezero' });
+    expect(s.providers!.map((p) => p.emails[0]?.validation?.status)).toEqual(['valid', 'valid']);
+
+    const sql = await db();
+    const [ev] = await sql`SELECT last_error_code, credits FROM api_keys WHERE provider = 'emailvalidation'`;
+    expect(ev).toMatchObject({ last_error_code: 'NO_CREDITS', credits: 0 });
+  });
+
+  it('marks an email unknown when no validator can answer, and it still counts', async () => {
+    await configure({ stopWhen: 'email', validators: [{ id: 'emailvalidation', keys: ['EV-key-0001'] }] });
+    mockFetch({
+      signalhire: () => json(200, shSuccess([EMAIL])),
+      emailvalidation: () => json(200, { status: 'unknown', state: 'unknown', reason: 'timeout' }),
+    });
+    const id = await createSearch(USER.id, 'https://www.linkedin.com/in/jane');
+    await advance(id);
+    const s = (await getSearch(USER.id, id))!;
+    expect(s.status).toBe('done');
+    expect(s.providers!.map((p) => p.status)).toEqual(['found', 'skipped']);
+    expect(s.emails[0].validation).toMatchObject({ status: 'unknown', by: 'emailvalidation', detail: 'timeout' });
+  });
+
+  it('a running validation blocks other advance() calls until it is stale', async () => {
+    await configure({ validators: [{ id: 'bouncezero', keys: ['bz_live_0001'] }] });
+    mockFetch({ signalhire: () => json(200, shSuccess([EMAIL, PHONE])), bouncezero: () => bz('verified') });
+    const id = await createSearch(USER.id, 'https://www.linkedin.com/in/jane');
+    const sql = await db();
+    await sql`UPDATE searches SET validating_at = now() WHERE id = ${id}`;
+    await advance(id);
+    expect(calls).toHaveLength(0);
+    expect(await reconcile(id)).toEqual([]);
+
+    await sql`UPDATE searches SET validating_at = now() - interval '1 hour' WHERE id = ${id}`;
+    expect(await reconcile(id)).toEqual([id]);
+    await advance(id);
+    const s = (await getSearch(USER.id, id))!;
+    expect(s.status).toBe('done');
+    expect(s.emails[0].validation?.status).toBe('valid');
+  });
+
+  it('validates the emails of a late result on a finished search', async () => {
+    await configure({ publicUrl: PUBLIC, prospeoEnabled: false, validators: [{ id: 'bouncezero', keys: ['bz_live_0001'] }] });
+    mockFetch({ signalhire: () => json(201, { requestId: 7 }), bouncezero: () => bz('verified') });
+    const id = await createSearch(USER.id, 'https://www.linkedin.com/in/late-valid');
+    await advance(id);
+    const token = calls[0].body.callbackUrl.split('/').pop();
+    const sql = await db();
+    await sql`UPDATE provider_results SET deadline_at = now() - interval '1 second' WHERE search_id = ${id} AND status = 'waiting'`;
+    await reconcile(id);
+    await advance(id);
+    expect((await getSearch(USER.id, id))!.status).toBe('error');
+
+    expect(await handleCallback('signalhire', token, shSuccess([EMAIL]))).toEqual({ ok: true, resume: id });
+    await advance(id);
+    const s = (await getSearch(USER.id, id))!;
+    expect(s.status).toBe('done');
+    expect(s.emails[0].validation?.status).toBe('valid');
   });
 });
