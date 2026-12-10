@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { GET as poll } from '@/app/api/v1/email-searches/[id]/route';
 import { GET as list } from '@/app/api/integration-keys/route';
+import { GET as reveal } from '@/app/api/integration-keys/[id]/route';
 import { db } from '@/lib/db';
 
 vi.mock('@/lib/db', () => ({ db: vi.fn() }));
@@ -19,6 +20,11 @@ afterEach(() => {
 describe('integration API authorization', () => {
   it('requires a signed-in user to list keys (a Bearer key is not enough)', async () => {
     expect((await list(request(key))).status).toBe(401);
+    expect(db).not.toHaveBeenCalled();
+  });
+
+  it('requires a signed-in user to view a key (a Bearer key is not enough)', async () => {
+    expect((await reveal(request(key), context)).status).toBe(401);
     expect(db).not.toHaveBeenCalled();
   });
 

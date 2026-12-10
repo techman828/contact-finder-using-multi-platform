@@ -55,15 +55,22 @@ function KeyStatus({ k }: { k: DraftKey }) {
   const parts: React.ReactNode[] = [];
   if (k.lastErrorCode) {
     parts.push(
-      <span key="e" className="chip err" title={`Last error ${ago(k.lastErrorAt)}`}>
+      <span key="e" className="chip err" title={k.lastErrorAt ? `Last error ${new Date(k.lastErrorAt).toLocaleString()}` : ''}>
         {ERROR_TEXT[k.lastErrorCode] || k.lastErrorCode}
       </span>
     );
   }
   if (k.credits != null && !(k.credits === 0 && k.lastErrorCode === 'NO_CREDITS')) {
     parts.push(
-      <span key="c" className={`chip ${k.credits > 0 ? 'ok' : 'err'}`} title={k.creditsCheckedAt ? `Checked ${ago(k.creditsCheckedAt)}` : ''}>
+      <span key="c" className={`chip ${k.credits > 0 ? 'ok' : 'err'}`}>
         {k.credits.toLocaleString()} credits
+      </span>
+    );
+  }
+  if (k.creditsCheckedAt) {
+    parts.push(
+      <span key="t" className="help" title={`Credits checked ${new Date(k.creditsCheckedAt).toLocaleString()}`}>
+        checked {ago(k.creditsCheckedAt)}
       </span>
     );
   }
@@ -233,6 +240,7 @@ export default function KeyList({
         <span className="help">
           Keys are saved as soon as they're added. Keys are tried top to bottom. If a key is out of credits, invalid or rate-limited, the next key is used automatically.
           You can paste several keys at once (one per line or comma-separated).
+          {canCheckCredits && ' Remaining credits are checked automatically once a day.'}
         </span>
       )}
     </div>

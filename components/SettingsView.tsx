@@ -280,7 +280,7 @@ export default function SettingsView() {
           <span className="help">
             {data.publicUrl
               ? `Callbacks go to ${data.publicUrl}. Leave empty to keep the auto-detected URL.`
-              : 'No public URL detected (running locally?) — SignalHire and Apify will use sync mode. On Vercel this is detected automatically.'}
+              : 'No public URL detected (running locally?) — providers that answer by webhook can\'t be used. On Vercel this is detected automatically.'}
           </span>
         </label>}
       </div>

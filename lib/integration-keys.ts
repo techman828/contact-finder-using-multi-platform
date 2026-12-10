@@ -2,6 +2,10 @@
  * Integration keys (cf_...) let a user's own backend call the versioned email-finder API.
  * Each key belongs to one user; searches made with it run on that user's provider API keys,
  * and stop working as soon as the user is no longer approved.
+ *
+ * Requests are matched by the key's SHA-256. The full key is also kept so its owner can view it
+ * again on the API Keys page; it is never included in a list, only returned for one key on request,
+ * and it is erased when the key is revoked.
  */
 import { createHash, randomBytes } from 'node:crypto';
 import { db } from './db';
@@ -12,7 +16,11 @@ export interface IntegrationKey {
   preview: string;
   created_at: string;
   revoked_at: string | null;
+  /** The full key can be shown again (false for revoked keys and keys created before keys were stored). */
+  viewable: boolean;
 }
+
+const COLUMNS = 'id, label, preview, created_at, revoked_at, (secret IS NOT NULL AND revoked_at IS NULL) AS viewable';
 
 const hash = (value: string) => createHash('sha256').update(value).digest();
 const bearer = (req: Request) => /^Bearer (\S+)$/i.exec(req.headers.get('authorization') ?? '')?.[1];
@@ -37,23 +45,31 @@ export async function requireIntegrationKey(req: Request): Promise<{ keyId: numb
 export async function listIntegrationKeys(userId: number) {
   const sql = await db();
   return sql<IntegrationKey[]>`
-    SELECT id, label, preview, created_at, revoked_at FROM integration_keys WHERE user_id = ${userId} ORDER BY id DESC`;
+    SELECT ${sql.unsafe(COLUMNS)} FROM integration_keys WHERE user_id = ${userId} ORDER BY id DESC`;
 }
 
 export async function createIntegrationKey(userId: number, label: string) {
   const secret = `cf_${randomBytes(32).toString('hex')}`;
   const sql = await db();
   const [key] = await sql<IntegrationKey[]>`
-    INSERT INTO integration_keys (user_id, label, secret_hash, preview)
-    VALUES (${userId}, ${label}, ${hash(secret).toString('hex')}, ${`cf_…${secret.slice(-6)}`})
-    RETURNING id, label, preview, created_at, revoked_at`;
+    INSERT INTO integration_keys (user_id, label, secret_hash, preview, secret)
+    VALUES (${userId}, ${label}, ${hash(secret).toString('hex')}, ${`cf_…${secret.slice(-6)}`}, ${secret})
+    RETURNING ${sql.unsafe(COLUMNS)}`;
   return { key, secret };
+}
+
+/** The full key of one of the user's active keys, or null if it can't be shown. */
+export async function getIntegrationKeySecret(userId: number, id: number): Promise<string | null> {
+  const sql = await db();
+  const [key] = await sql`
+    SELECT secret FROM integration_keys WHERE id = ${id} AND user_id = ${userId} AND revoked_at IS NULL`;
+  return key?.secret ?? null;
 }
 
 export async function revokeIntegrationKey(userId: number, id: number) {
   const sql = await db();
   const [key] = await sql<IntegrationKey[]>`
-    UPDATE integration_keys SET revoked_at = coalesce(revoked_at, now()) WHERE id = ${id} AND user_id = ${userId}
-    RETURNING id, label, preview, created_at, revoked_at`;
+    UPDATE integration_keys SET revoked_at = coalesce(revoked_at, now()), secret = NULL WHERE id = ${id} AND user_id = ${userId}
+    RETURNING ${sql.unsafe(COLUMNS)}`;
   return key;
 }

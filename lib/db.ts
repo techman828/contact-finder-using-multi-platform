@@ -155,6 +155,9 @@ const SCHEMA = `
   CREATE INDEX IF NOT EXISTS idx_keys_user ON api_keys (user_id, provider, position);
   CREATE INDEX IF NOT EXISTS idx_searches_user ON searches (user_id, id DESC);
   CREATE INDEX IF NOT EXISTS idx_integration_keys_user ON integration_keys (user_id);
+  -- The full key, so its owner can view it again on the API Keys page. NULL for keys created before
+  -- this column existed (only their hash was kept) and for revoked keys.
+  ALTER TABLE integration_keys ADD COLUMN IF NOT EXISTS secret TEXT;
 
   -- Email validation: which advance() call is validating (row-locked claim), and the validators' raw answers per email.
   ALTER TABLE searches ADD COLUMN IF NOT EXISTS validating_at TIMESTAMPTZ;

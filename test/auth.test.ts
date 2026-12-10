@@ -15,7 +15,8 @@ describe.skipIf(!url)('accounts and authorization (postgres)', async () => {
   const { createSearch } = await import('@/lib/waterfall');
   const { getSearch, listSearches } = await import('@/lib/searches');
   const { getKey, listKeys } = await import('@/lib/keys');
-  const { createIntegrationKey, requireIntegrationKey } = await import('@/lib/integration-keys');
+  const { createIntegrationKey, requireIntegrationKey, getIntegrationKeySecret, listIntegrationKeys, revokeIntegrationKey } =
+    await import('@/lib/integration-keys');
 
   /** A request carrying a session cookie for `userId`. */
   async function req(userId: number, init: RequestInit & { origin?: string } = {}) {
@@ -115,6 +116,20 @@ describe.skipIf(!url)('accounts and authorization (postgres)', async () => {
 
     await saveSettings(admin, { general: { publicUrl: 'cf.example.com' } });
     expect((await publicSettings(bob)).publicUrl).toBe('https://cf.example.com');
+  });
+
+  it('an integration key can be viewed again by its owner only, until it is revoked', async () => {
+    const { key, secret } = await createIntegrationKey(admin.id, 'Viewable');
+    expect(key.viewable).toBe(true);
+    expect(await getIntegrationKeySecret(admin.id, key.id)).toBe(secret);
+    expect(await getIntegrationKeySecret(bob.id, key.id)).toBeNull();
+    expect(JSON.stringify(await listIntegrationKeys(admin.id))).not.toContain(secret);
+
+    expect((await revokeIntegrationKey(admin.id, key.id)).viewable).toBe(false);
+    expect(await getIntegrationKeySecret(admin.id, key.id)).toBeNull();
+    const sql = await db();
+    const [row] = await sql`SELECT secret FROM integration_keys WHERE id = ${key.id}`;
+    expect(row.secret).toBeNull();
   });
 
   it('integration keys stop working when the owner is disabled; deleting a user removes their data', async () => {

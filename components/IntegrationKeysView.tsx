@@ -12,6 +12,9 @@ export default function IntegrationKeysView() {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   const [notice, setNotice] = useState('');
+  /** Full keys fetched for display, by key id. */
+  const [shown, setShown] = useState<Record<number, string>>({});
+  const [copied, setCopied] = useState<number | null>(null);
 
   async function run(action: () => Promise<void>) {
     setBusy(true);
@@ -42,11 +45,37 @@ export default function IntegrationKeysView() {
     });
   }
 
+  async function fetchSecret(key: IntegrationKey) {
+    if (shown[key.id]) return shown[key.id];
+    const { secret } = await api<{ secret: string }>(`/api/integration-keys/${key.id}`);
+    return secret;
+  }
+
+  function toggle(key: IntegrationKey) {
+    if (shown[key.id]) {
+      setShown(({ [key.id]: _, ...rest }) => rest);
+      return;
+    }
+    void run(async () => {
+      const secret = await fetchSecret(key);
+      setShown((current) => ({ ...current, [key.id]: secret }));
+    });
+  }
+
+  function copy(key: IntegrationKey) {
+    void run(async () => {
+      await navigator.clipboard.writeText(await fetchSecret(key));
+      setCopied(key.id);
+      setTimeout(() => setCopied((id) => id === key.id ? null : id), 1500);
+    });
+  }
+
   function revoke(key: IntegrationKey) {
     if (!window.confirm(`Revoke “${key.label}”? Requests using this key will be rejected.`)) return;
     void run(async () => {
       const updated = await api<IntegrationKey>(`/api/integration-keys/${key.id}`, { method: 'DELETE' });
       setKeys((current) => current?.map((item) => item.id === updated.id ? updated : item) ?? null);
+      setShown(({ [key.id]: _, ...rest }) => rest);
     });
   }
 
@@ -71,7 +100,7 @@ export default function IntegrationKeysView() {
             </form>
             {secret && (
               <div>
-                <p>Copy this key now. It is shown only once.</p>
+                <p>Your new key is ready. You can view or copy it again later from the list below.</p>
                 <code className="webhook-url">{secret}</code>
                 <p className="integration-actions">
                   <button type="button" className="btn" disabled={busy} onClick={() => void run(async () => {
@@ -93,9 +122,19 @@ export default function IntegrationKeysView() {
                     <div>
                       <strong>{key.label}</strong>
                       <div className="help"><code>{key.preview}</code> · Created {new Date(key.created_at).toLocaleDateString()}</div>
+                      {shown[key.id] && <code className="webhook-url">{shown[key.id]}</code>}
+                      {!key.revoked_at && !key.viewable && (
+                        <div className="help">This key was created before keys could be viewed again. Create a replacement if you need to see it.</div>
+                      )}
                     </div>
                     <div className="integration-actions">
                       <span className={`chip ${key.revoked_at ? 'err' : 'ok'}`}>{key.revoked_at ? 'Revoked' : 'Active'}</span>
+                      {key.viewable && (
+                        <>
+                          <button className="btn small" disabled={busy} onClick={() => toggle(key)}>{shown[key.id] ? 'Hide' : 'Show'}</button>
+                          <button className="btn small" disabled={busy} onClick={() => copy(key)}>{copied === key.id ? 'Copied' : 'Copy'}</button>
+                        </>
+                      )}
                       {!key.revoked_at && <button className="btn small danger" disabled={busy} onClick={() => revoke(key)}>Revoke</button>}
                     </div>
                   </li>

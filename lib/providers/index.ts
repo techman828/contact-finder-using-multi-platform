@@ -10,11 +10,8 @@
  * then add it to the list below. API keys (any number per provider) are managed on the Settings page.
  */
 import type { Provider } from '../types';
-import signalhire from './signalhire';
 import prospeo from './prospeo';
 import hunter from './hunter';
-import findymail from './findymail';
-import apify from './apify';
 
-export const providers: Provider[] = [signalhire, prospeo, findymail, hunter, apify];
+export const providers: Provider[] = [prospeo, hunter];
 export const providerById: Record<string, Provider> = Object.fromEntries(providers.map((p) => [p.id, p]));

@@ -3,6 +3,7 @@
  *   TEST_DATABASE_URL=postgres://postgres:pg@localhost:55432/contacts_test npm test
  */
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import type { Contact, Provider, ProviderResult } from '@/lib/types';
 
 const url = process.env.TEST_DATABASE_URL;
 const PUBLIC = 'https://cf-test.example.com';
@@ -14,19 +15,53 @@ describe.skipIf(!url)('waterfall engine (postgres)', async () => {
   const { saveSettings } = await import('@/lib/settings');
   const { advance, createSearch, handleCallback, reconcile } = await import('@/lib/waterfall');
   const { getSearch, listSearches } = await import('@/lib/searches');
+  const { providers, providerById } = await import('@/lib/providers');
+  const { ProviderError, httpJson } = await import('@/lib/http');
+
+  /**
+   * Test-only provider with a webhook API, registered ahead of the real ones so the engine's callback
+   * path stays covered: sync answer without a public URL, 201 + POST to the callback URL with one.
+   */
+  const hookError = (status: number) =>
+    new ProviderError(status === 401 ? 'INVALID_API_KEY' : status === 402 ? 'NO_CREDITS' : 'PROVIDER_ERROR', `Hook error ${status}`, { status });
+  const hookParse = (item: any): ProviderResult => {
+    if (item?.status !== 'success') return { found: false, emails: [], phones: [], raw: item };
+    const contacts: any[] = item.candidate?.contacts ?? [];
+    const pick = (type: string): Contact[] =>
+      contacts.filter((x) => x.type === type).map((x) => ({ value: x.value, type: x.subType ?? null, verified: x.rating >= 100, confidence: x.rating }));
+    const [emails, phones] = [pick('email'), pick('phone')];
+    return { found: emails.length + phones.length > 0, person: { fullName: item.candidate.fullName ?? null, headline: null }, emails, phones, raw: item };
+  };
+  const hook: Provider = {
+    id: 'hook',
+    name: 'Hook',
+    website: 'https://hook.test',
+    docs: 'https://hook.test',
+    keyHelp: '',
+    options: [{ key: 'timeoutSec', label: 'Callback wait time', type: 'number', default: 120 }],
+    callbackTimeoutSec: (options) => Number(options.timeoutSec) || 120,
+    async lookup({ linkedinUrl, apiKey, callbackUrl }) {
+      const res = await httpJson('https://hook.test/search', { method: 'POST', headers: { apikey: apiKey }, body: { items: [linkedinUrl], callbackUrl } });
+      if (callbackUrl && res.status === 201) return { waiting: true, message: 'waiting for Hook callback', raw: res.body };
+      if (res.status !== 200) throw hookError(res.status);
+      return hookParse(Array.isArray(res.body) ? res.body[0] : null);
+    },
+    parseCallback: (body) => hookParse(Array.isArray(body) ? body[0] : body),
+  };
+  providers.unshift(hook);
+  providerById.hook = hook;
 
   const json = (status: number, body: unknown) =>
     new Response(JSON.stringify(body), { status, headers: { 'content-type': 'application/json' } });
-  const shSuccess = (contacts: object[]) => [{ item: 'u', status: 'success', candidate: { fullName: 'Jane', contacts } }];
+  const hookSuccess = (contacts: object[]) => [{ item: 'u', status: 'success', candidate: { fullName: 'Jane', contacts } }];
   const EMAIL = { type: 'email', value: 'jane@acme.com', rating: 100 };
   const PHONE = { type: 'phone', value: '+1 555 0100', rating: 100, subType: 'mobile' };
 
   let calls: { url: string; body: any; key: string }[] = [];
   type Handler = (body: any, key: string) => Response;
   function mockFetch(handlers: {
-    signalhire?: Handler;
+    hook?: Handler;
     prospeo?: Handler;
-    apify?: Handler;
     emailvalidation?: (email: string, key: string) => Response;
     bouncezero?: Handler;
   }) {
@@ -40,13 +75,7 @@ describe.skipIf(!url)('waterfall engine (postgres)', async () => {
         if (!handlers.emailvalidation) throw new Error(`unexpected fetch ${u}`);
         return handlers.emailvalidation(new URL(u).searchParams.get('email')!, key);
       }
-      const h = u.includes('signalhire')
-        ? handlers.signalhire
-        : u.includes('apify')
-          ? handlers.apify
-          : u.includes('bouncezero')
-            ? handlers.bouncezero
-            : handlers.prospeo;
+      const h = u.includes('hook.test') ? handlers.hook : u.includes('bouncezero') ? handlers.bouncezero : handlers.prospeo;
       if (!h) throw new Error(`unexpected fetch ${u}`);
       return h(body, key);
     });
@@ -72,9 +101,9 @@ describe.skipIf(!url)('waterfall engine (postgres)', async () => {
       general: { stopWhen: (opts.stopWhen as any) ?? 'email_and_phone', publicUrl: opts.publicUrl ?? '' },
       providers: [
         {
-          id: 'signalhire',
+          id: 'hook',
           enabled: true,
-          options: { useWaterfall: true, timeoutSec: 30 },
+          options: { timeoutSec: 30 },
           keys: (opts.shKeys ?? ['SH-key-0001']).map((k, i) => ({ label: `SH ${i + 1}`, apiKey: k })),
         },
         {
@@ -108,7 +137,7 @@ describe.skipIf(!url)('waterfall engine (postgres)', async () => {
 
   it('stops after the first provider when email + phone are found', async () => {
     await configure();
-    mockFetch({ signalhire: () => json(200, shSuccess([EMAIL, PHONE])) });
+    mockFetch({ hook: () => json(200, hookSuccess([EMAIL, PHONE])) });
     const id = await createSearch(USER.id, 'https://www.linkedin.com/in/jane');
     await advance(id);
     const s = (await getSearch(USER.id, id))!;
@@ -122,22 +151,22 @@ describe.skipIf(!url)('waterfall engine (postgres)', async () => {
   it('falls through to Prospeo for the missing phone and merges sources', async () => {
     await configure();
     mockFetch({
-      signalhire: () => json(200, shSuccess([EMAIL])),
+      hook: () => json(200, hookSuccess([EMAIL])),
       prospeo: () => json(200, { error: false, person: { email: { email: 'jane@acme.com', status: 'VERIFIED' }, mobile: { mobile: '+14155550100', status: 'VERIFIED' } } }),
     });
     const id = await createSearch(USER.id, 'https://www.linkedin.com/in/jane');
     await advance(id);
     const s = (await getSearch(USER.id, id))!;
-    expect(calls.map((c) => new URL(c.url).hostname)).toEqual(['www.signalhire.com', 'api.prospeo.io']);
+    expect(calls.map((c) => new URL(c.url).hostname)).toEqual(['hook.test', 'api.prospeo.io']);
     expect(calls[1].body.enrich_mobile).toBe(true);
-    expect(s.emails).toEqual([{ value: 'jane@acme.com', type: 'work', verified: true, sources: ['SignalHire', 'Prospeo'] }]);
+    expect(s.emails).toEqual([{ value: 'jane@acme.com', type: 'work', verified: true, sources: ['Hook', 'Prospeo'] }]);
     expect(s.phones[0].value).toBe('+14155550100');
   });
 
   it('records provider errors and keeps going', async () => {
     await configure();
     mockFetch({
-      signalhire: () => json(401, { error: 'bad key' }),
+      hook: () => json(401, { error: 'bad key' }),
       prospeo: () => json(400, { error: true, error_code: 'NO_MATCH' }),
     });
     const id = await createSearch(USER.id, 'https://www.linkedin.com/in/nobody');
@@ -151,7 +180,7 @@ describe.skipIf(!url)('waterfall engine (postgres)', async () => {
   it('waterfall callback: waits, then resumes with the next provider', async () => {
     await configure({ publicUrl: PUBLIC });
     mockFetch({
-      signalhire: () => json(201, { requestId: 99 }),
+      hook: () => json(201, { requestId: 99 }),
       prospeo: () => json(200, { error: false, person: { mobile: { mobile: '+14155550100', status: 'VERIFIED' } } }),
     });
     const id = await createSearch(USER.id, 'https://www.linkedin.com/in/jane');
@@ -161,16 +190,16 @@ describe.skipIf(!url)('waterfall engine (postgres)', async () => {
     expect(s.status).toBe('running');
     expect(s.providers!.map((p) => p.status)).toEqual(['waiting', 'pending']);
     const cb: string = calls[0].body.callbackUrl;
-    expect(cb).toMatch(new RegExp(`^${PUBLIC}/api/callbacks/signalhire/[0-9a-f]{36}$`));
+    expect(cb).toMatch(new RegExp(`^${PUBLIC}/api/callbacks/hook/[0-9a-f]{36}$`));
     const token = cb.split('/').pop()!;
 
-    expect(await handleCallback('signalhire', 'f'.repeat(36), [])).toEqual({ ok: false });
+    expect(await handleCallback('hook', 'f'.repeat(36), [])).toEqual({ ok: false });
     expect(await handleCallback('prospeo', token, [])).toEqual({ ok: false });
 
-    const r = await handleCallback('signalhire', token, shSuccess([EMAIL]));
+    const r = await handleCallback('hook', token, hookSuccess([EMAIL]));
     expect(r).toEqual({ ok: true, resume: id });
     // Duplicate delivery is acknowledged but ignored.
-    expect(await handleCallback('signalhire', token, shSuccess([EMAIL]))).toEqual({ ok: true });
+    expect(await handleCallback('hook', token, hookSuccess([EMAIL]))).toEqual({ ok: true });
 
     await advance(id);
     s = (await getSearch(USER.id, id))!;
@@ -185,8 +214,8 @@ describe.skipIf(!url)('waterfall engine (postgres)', async () => {
     await configure({ publicUrl: PUBLIC, prospeoEnabled: false });
     let early: Promise<unknown> | undefined;
     mockFetch({
-      signalhire: (body) => {
-        early = handleCallback('signalhire', body.callbackUrl.split('/').pop(), shSuccess([EMAIL, PHONE]));
+      hook: (body) => {
+        early = handleCallback('hook', body.callbackUrl.split('/').pop(), hookSuccess([EMAIL, PHONE]));
         return json(201, { requestId: 1 });
       },
     });
@@ -207,7 +236,7 @@ describe.skipIf(!url)('waterfall engine (postgres)', async () => {
   it('times out an overdue callback, moves on, and still saves a late result', async () => {
     await configure({ publicUrl: PUBLIC });
     mockFetch({
-      signalhire: () => json(201, { requestId: 5 }),
+      hook: () => json(201, { requestId: 5 }),
       prospeo: () => json(400, { error: true, error_code: 'NO_MATCH' }),
     });
     const id = await createSearch(USER.id, 'https://www.linkedin.com/in/late');
@@ -222,7 +251,7 @@ describe.skipIf(!url)('waterfall engine (postgres)', async () => {
     expect(s.providers!.map((p) => p.status)).toEqual(['timeout', 'not_found']);
     expect(s.status).toBe('error');
 
-    expect(await handleCallback('signalhire', token, shSuccess([EMAIL]))).toEqual({ ok: true, resume: id });
+    expect(await handleCallback('hook', token, hookSuccess([EMAIL]))).toEqual({ ok: true, resume: id });
     s = (await getSearch(USER.id, id))!;
     expect(s.providers![0].status).toBe('found');
     expect(s.providers![0].message).toMatch(/after the wait time/);
@@ -233,7 +262,7 @@ describe.skipIf(!url)('waterfall engine (postgres)', async () => {
   it('concurrent advance() calls run each provider exactly once', async () => {
     await configure();
     mockFetch({
-      signalhire: () => json(200, shSuccess([EMAIL])),
+      hook: () => json(200, hookSuccess([EMAIL])),
       prospeo: () => json(200, { error: false, person: { mobile: { mobile: '+1999', status: 'VERIFIED' } } }),
     });
     const id = await createSearch(USER.id, 'https://www.linkedin.com/in/race');
@@ -250,7 +279,7 @@ describe.skipIf(!url)('waterfall engine (postgres)', async () => {
     mockFetch({ prospeo: () => json(200, { error: false, person: { email: { email: 'p@x.io' }, mobile: { mobile: '+1888' } } }) });
     const id = await createSearch(USER.id, 'https://www.linkedin.com/in/killed');
     const sql = await db();
-    await sql`UPDATE provider_results SET status = 'running', started_at = now() - interval '10 minutes' WHERE search_id = ${id} AND provider = 'signalhire'`;
+    await sql`UPDATE provider_results SET status = 'running', started_at = now() - interval '10 minutes' WHERE search_id = ${id} AND provider = 'hook'`;
     expect(await reconcile(id)).toEqual([id]);
     await advance(id);
     const s = (await getSearch(USER.id, id))!;
@@ -274,7 +303,7 @@ describe.skipIf(!url)('waterfall engine (postgres)', async () => {
   it('fails over to the next key when one is out of credits, and demotes the empty key', async () => {
     await configure({ shKeys: ['SH-empty-0001', 'SH-good-0002'], prospeoEnabled: false });
     mockFetch({
-      signalhire: (_b, key) => (key === 'SH-empty-0001' ? json(402, {}) : json(200, shSuccess([EMAIL, PHONE]))),
+      hook: (_b, key) => (key === 'SH-empty-0001' ? json(402, {}) : json(200, hookSuccess([EMAIL, PHONE]))),
     });
     const id = await createSearch(USER.id, 'https://www.linkedin.com/in/failover');
     await advance(id);
@@ -297,7 +326,7 @@ describe.skipIf(!url)('waterfall engine (postgres)', async () => {
 
   it('reports when every key fails, and does not fail over on non-key errors', async () => {
     await configure({ shKeys: ['SH-bad-00001', 'SH-bad-00002'], prospeoEnabled: false });
-    mockFetch({ signalhire: () => json(401, {}) });
+    mockFetch({ hook: () => json(401, {}) });
     const id = await createSearch(USER.id, 'https://www.linkedin.com/in/allbad');
     await advance(id);
     let s = (await getSearch(USER.id, id))!;
@@ -307,7 +336,7 @@ describe.skipIf(!url)('waterfall engine (postgres)', async () => {
 
     // "Profile not found" is an answer, not a key problem: only the first key is used.
     await configure({ shKeys: ['SH-a-0000001', 'SH-b-0000002'], prospeoEnabled: false });
-    mockFetch({ signalhire: () => json(200, [{ item: 'u', status: 'failed' }]) });
+    mockFetch({ hook: () => json(200, [{ item: 'u', status: 'failed' }]) });
     const id2 = await createSearch(USER.id, 'https://www.linkedin.com/in/nobody-2');
     await advance(id2);
     s = (await getSearch(USER.id, id2))!;
@@ -319,48 +348,48 @@ describe.skipIf(!url)('waterfall engine (postgres)', async () => {
     const { publicSettings } = await import('@/lib/settings');
     await configure({ shKeys: ['SH-off-00001', 'SH-on-000002'] });
     const ps = await publicSettings(USER);
-    const sh = ps.providers.find((p) => p.id === 'signalhire')!;
+    const sh = ps.providers.find((p) => p.id === 'hook')!;
     const pr = ps.providers.find((p) => p.id === 'prospeo')!;
     await saveSettings(USER, {
       providers: [
-        { id: 'signalhire', enabled: true, keys: [{ id: sh.keys[0].id, label: 'Off', enabled: false }, { id: sh.keys[1].id, label: 'On' }] },
+        { id: 'hook', enabled: true, keys: [{ id: sh.keys[0].id, label: 'Off', enabled: false }, { id: sh.keys[1].id, label: 'On' }] },
         { id: 'prospeo', enabled: true, keys: [{ id: pr.keys[0].id, label: 'PR', enabled: false }] },
       ],
     });
-    mockFetch({ signalhire: () => json(200, shSuccess([EMAIL])) });
+    mockFetch({ hook: () => json(200, hookSuccess([EMAIL])) });
     const id = await createSearch(USER.id, 'https://www.linkedin.com/in/disabled-keys');
     await advance(id);
     const s = (await getSearch(USER.id, id))!;
     expect(calls.map((c) => c.key)).toEqual(['SH-on-000002']);
-    expect(s.providers!.map((p) => p.provider)).toEqual(['signalhire']); // prospeo had no enabled key
+    expect(s.providers!.map((p) => p.provider)).toEqual(['hook']); // prospeo had no enabled key
   });
 
   it('saves the key list: add, rename, reorder, delete, reject duplicates, never expose raw keys', async () => {
     const { publicSettings } = await import('@/lib/settings');
     await configure({ shKeys: ['SH-one-00001', 'SH-two-00002'] });
-    let sh = (await publicSettings(USER)).providers.find((p) => p.id === 'signalhire')!;
+    let sh = (await publicSettings(USER)).providers.find((p) => p.id === 'hook')!;
     expect(sh.keys.map((k) => [k.label, k.preview])).toEqual([['SH 1', '••••0001'], ['SH 2', '••••0002']]);
 
     // reorder + rename, delete key one, add a new key with a blank label
     await saveSettings(USER, {
       providers: [
-        { id: 'signalhire', keys: [{ id: sh.keys[1].id, label: 'Team B' }, { label: '', apiKey: '  SH-three-0003 ' }] },
+        { id: 'hook', keys: [{ id: sh.keys[1].id, label: 'Team B' }, { label: '', apiKey: '  SH-three-0003 ' }] },
       ],
     });
     const all = await publicSettings(USER);
-    sh = all.providers.find((p) => p.id === 'signalhire')!;
+    sh = all.providers.find((p) => p.id === 'hook')!;
     expect(sh.keys.map((k) => [k.label, k.preview, k.enabled])).toEqual([['Team B', '••••0002', true], ['Key 2', '••••0003', true]]);
     // prospeo omitted from the list -> its keys and position are kept
     expect(all.providers.find((p) => p.id === 'prospeo')!.keys).toHaveLength(1);
 
     await expect(
-      saveSettings(USER, { providers: [{ id: 'signalhire', keys: [{ id: sh.keys[0].id }, { apiKey: 'SH-two-00002' }] }] })
+      saveSettings(USER, { providers: [{ id: 'hook', keys: [{ id: sh.keys[0].id }, { apiKey: 'SH-two-00002' }] }] })
     ).rejects.toThrow(/already added/);
     await expect(
-      saveSettings(USER, { providers: [{ id: 'signalhire', keys: [{ apiKey: 'dup-key-0001' }, { apiKey: 'dup-key-0001' }] }] })
+      saveSettings(USER, { providers: [{ id: 'hook', keys: [{ apiKey: 'dup-key-0001' }, { apiKey: 'dup-key-0001' }] }] })
     ).rejects.toThrow(/already added/);
     // a failed save changes nothing
-    expect((await publicSettings(USER)).providers.find((p) => p.id === 'signalhire')!.keys).toHaveLength(2);
+    expect((await publicSettings(USER)).providers.find((p) => p.id === 'hook')!.keys).toHaveLength(2);
 
     const blob = JSON.stringify(await publicSettings(USER));
     expect(blob).not.toContain('SH-two-00002');
@@ -382,46 +411,6 @@ describe.skipIf(!url)('waterfall engine (postgres)', async () => {
     expect(JSON.stringify(row.value)).not.toContain('legacy-key-123');
   });
 
-  it('Apify: async run, webhook callback reads the dataset, then done', async () => {
-    const sql = await db();
-    await configure({ publicUrl: PUBLIC, prospeoEnabled: false });
-    await saveSettings(USER, {
-      providers: [
-        { id: 'signalhire', enabled: false },
-        { id: 'prospeo', enabled: false },
-        { id: 'apify', enabled: true, options: { timeoutSec: 60 }, keys: [{ label: 'AP', apiKey: 'apify_api_0001' }] },
-      ],
-    });
-    mockFetch({
-      apify: (body) =>
-        body ? json(201, { data: { id: 'run1', status: 'READY', defaultDatasetId: 'ds1' } })
-          : json(200, [{ fullName: 'Jane Doe', email: 'jane@gmail.com', mobileNumber: '+1 555 0100' }]),
-    });
-
-    const id = await createSearch(USER.id, 'https://www.linkedin.com/in/jane');
-    await advance(id);
-    let s = (await getSearch(USER.id, id))!;
-    expect(s.providers!.map((p) => [p.provider, p.status])).toEqual([['apify', 'waiting']]);
-    const webhooks = JSON.parse(Buffer.from(new URL(calls[0].url).searchParams.get('webhooks')!, 'base64').toString());
-    const cbUrl: string = webhooks[0].requestUrl;
-    expect(cbUrl.startsWith(`${PUBLIC}/api/callbacks/apify/`)).toBe(true);
-    expect(calls[0].key).toBe('Bearer apify_api_0001');
-
-    const token = cbUrl.split('/').pop()!;
-    const r = await handleCallback('apify', token, { eventType: 'ACTOR.RUN.SUCCEEDED', resource: { id: 'run1', defaultDatasetId: 'ds1' } });
-    expect(r).toEqual({ ok: true, resume: id });
-    expect(calls.at(-1)!.url).toMatch(/\/datasets\/ds1\/items/);
-    expect(calls.at(-1)!.key).toBe('Bearer apify_api_0001');
-    await advance(id);
-    s = (await getSearch(USER.id, id))!;
-    expect(s.status).toBe('done');
-    expect(s.full_name).toBe('Jane Doe');
-    expect(s.emails.map((e) => [e.value, e.sources])).toEqual([['jane@gmail.com', ['Apify']]]);
-    expect(s.phones.map((e) => e.value)).toEqual(['+1 555 0100']);
-    const [row] = await sql`SELECT status, api_key_label FROM provider_results WHERE search_id = ${id}`;
-    expect(row).toEqual({ status: 'found', api_key_label: 'AP' });
-  });
-
   // ------------------------------------------------------------------ email validation
 
   const bz = (internal: string, classification = internal === 'verified' ? 'valid' : 'invalid') =>
@@ -431,14 +420,14 @@ describe.skipIf(!url)('waterfall engine (postgres)', async () => {
   it('validates found emails: an invalid email is kept, marked, and does not stop the waterfall', async () => {
     await configure({ stopWhen: 'email', validators: [{ id: 'bouncezero', keys: ['bz_live_0001'] }] });
     mockFetch({
-      signalhire: () => json(200, shSuccess([EMAIL])),
+      hook: () => json(200, hookSuccess([EMAIL])),
       prospeo: prospeoEmail('jane.doe@acme.com'),
       bouncezero: (body) => bz(body.email === 'jane@acme.com' ? 'invalid' : 'verified'),
     });
     const id = await createSearch(USER.id, 'https://www.linkedin.com/in/jane');
     await advance(id);
     const s = (await getSearch(USER.id, id))!;
-    expect(calls.map((c) => new URL(c.url).hostname)).toEqual(['www.signalhire.com', 'api.bouncezero.io', 'api.prospeo.io', 'api.bouncezero.io']);
+    expect(calls.map((c) => new URL(c.url).hostname)).toEqual(['hook.test', 'api.bouncezero.io', 'api.prospeo.io', 'api.bouncezero.io']);
     expect(s.status).toBe('done');
     expect(s.providers!.map((p) => p.status)).toEqual(['found', 'found']);
     expect(s.emails.map((e) => [e.value, e.validation?.status, e.validation?.by])).toEqual([
@@ -456,7 +445,7 @@ describe.skipIf(!url)('waterfall engine (postgres)', async () => {
 
   it('only invalid emails and no phone: the search is not a success', async () => {
     await configure({ stopWhen: 'email', prospeoEnabled: false, validators: [{ id: 'bouncezero', keys: ['bz_live_0001'] }] });
-    mockFetch({ signalhire: () => json(200, shSuccess([EMAIL])), bouncezero: () => bz('invalid') });
+    mockFetch({ hook: () => json(200, hookSuccess([EMAIL])), bouncezero: () => bz('invalid') });
     const id = await createSearch(USER.id, 'https://www.linkedin.com/in/jane');
     await advance(id);
     const s = (await getSearch(USER.id, id))!;
@@ -472,7 +461,7 @@ describe.skipIf(!url)('waterfall engine (postgres)', async () => {
       ],
     });
     mockFetch({
-      signalhire: () => json(200, shSuccess([EMAIL])),
+      hook: () => json(200, hookSuccess([EMAIL])),
       prospeo: () => json(200, { error: false, person: { email: { email: 'JANE@acme.com', status: 'VERIFIED' }, mobile: { mobile: '+14155550100', status: 'VERIFIED' } } }),
       emailvalidation: () => json(429, { message: 'used', error: { code: 'quota_exceeded' } }),
       bouncezero: () => bz('verified'),
@@ -495,7 +484,7 @@ describe.skipIf(!url)('waterfall engine (postgres)', async () => {
   it('marks an email unknown when no validator can answer, and it still counts', async () => {
     await configure({ stopWhen: 'email', validators: [{ id: 'emailvalidation', keys: ['EV-key-0001'] }] });
     mockFetch({
-      signalhire: () => json(200, shSuccess([EMAIL])),
+      hook: () => json(200, hookSuccess([EMAIL])),
       emailvalidation: () => json(200, { status: 'unknown', state: 'unknown', reason: 'timeout' }),
     });
     const id = await createSearch(USER.id, 'https://www.linkedin.com/in/jane');
@@ -508,7 +497,7 @@ describe.skipIf(!url)('waterfall engine (postgres)', async () => {
 
   it('a running validation blocks other advance() calls until it is stale', async () => {
     await configure({ validators: [{ id: 'bouncezero', keys: ['bz_live_0001'] }] });
-    mockFetch({ signalhire: () => json(200, shSuccess([EMAIL, PHONE])), bouncezero: () => bz('verified') });
+    mockFetch({ hook: () => json(200, hookSuccess([EMAIL, PHONE])), bouncezero: () => bz('verified') });
     const id = await createSearch(USER.id, 'https://www.linkedin.com/in/jane');
     const sql = await db();
     await sql`UPDATE searches SET validating_at = now() WHERE id = ${id}`;
@@ -526,7 +515,7 @@ describe.skipIf(!url)('waterfall engine (postgres)', async () => {
 
   it('validates the emails of a late result on a finished search', async () => {
     await configure({ publicUrl: PUBLIC, prospeoEnabled: false, validators: [{ id: 'bouncezero', keys: ['bz_live_0001'] }] });
-    mockFetch({ signalhire: () => json(201, { requestId: 7 }), bouncezero: () => bz('verified') });
+    mockFetch({ hook: () => json(201, { requestId: 7 }), bouncezero: () => bz('verified') });
     const id = await createSearch(USER.id, 'https://www.linkedin.com/in/late-valid');
     await advance(id);
     const token = calls[0].body.callbackUrl.split('/').pop();
@@ -536,7 +525,7 @@ describe.skipIf(!url)('waterfall engine (postgres)', async () => {
     await advance(id);
     expect((await getSearch(USER.id, id))!.status).toBe('error');
 
-    expect(await handleCallback('signalhire', token, shSuccess([EMAIL]))).toEqual({ ok: true, resume: id });
+    expect(await handleCallback('hook', token, hookSuccess([EMAIL]))).toEqual({ ok: true, resume: id });
     await advance(id);
     const s = (await getSearch(USER.id, id))!;
     expect(s.status).toBe('done');

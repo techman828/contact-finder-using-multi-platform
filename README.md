@@ -1,15 +1,16 @@
 # Contact Finder
 
-A Next.js app for Vercel. Paste a LinkedIn profile URL and get emails and phone numbers. Providers are tried in order (a "waterfall"): by default SignalHire, Prospeo, Findymail, Hunter.io, then Apify (reorder them in Settings). It stops once it has what you need. Every search is saved to history in Postgres.
+A Next.js app for Vercel. Paste a LinkedIn profile URL and get emails and phone numbers. Providers are tried in order (a "waterfall"): by default Prospeo, then Hunter.io (reorder them in Settings). It stops once it has what you need. Every search is saved to history in Postgres.
 
 ## Deploy to Vercel
 
 1. Push this repo to GitHub and import it in Vercel.
 2. Add a Postgres database. In the Vercel dashboard, go to **Storage → Create → Neon**, or use Supabase or any other Postgres. This sets `DATABASE_URL` / `POSTGRES_URL`. Use the **transaction-mode pooled** connection string (Supabase: the *Transaction pooler* URL on port `6543`, not the session pooler on `5432`, which runs out of clients with `EMAXCONNSESSION`). Tables are created automatically on the first request.
 3. Optional but recommended: set `ADMIN_EMAIL` to your email (see [Accounts](#accounts)).
+   Also set `CRON_SECRET` to a long random string (`openssl rand -hex 32`). It turns on the daily credit check (below).
 4. Deploy, open the app, **create an account** (you become the admin), then open **Settings**, add your API keys (as many per platform as you like), click **Check all**. Settings save automatically as you change them.
 
-SignalHire's full waterfall mode and Apify's async runs work on Vercel without extra setup. The app detects your production domain (`VERCEL_PROJECT_PRODUCTION_URL`), and SignalHire and Apify post results back to `/api/callbacks/<provider>/<token>`. To use a custom domain, set `APP_URL` or fill in *Settings → Public app URL*.
+The built-in providers answer synchronously. The engine also supports providers that deliver results by webhook (see [Adding another platform](#adding-another-platform)). For those, the app detects your production domain (`VERCEL_PROJECT_PRODUCTION_URL`) and has them post results back to `/api/callbacks/<provider>/<token>`. To use a custom domain, set `APP_URL` or fill in *Settings → Public app URL*.
 
 ## Accounts
 
@@ -19,7 +20,7 @@ Everyone needs an account, and an administrator has to authorize it before it ca
 - **Admin.** If `ADMIN_EMAIL` is set, the account registered with that email becomes the admin and is authorized automatically. Otherwise the **first account registered** becomes the admin. That first admin also takes over everything saved before accounts existed (API keys, settings, search history, integration keys), so upgrading an existing deployment loses nothing.
 - **Users page** (`/admin`, admins only): **Authorize** or **Reject** new accounts, **Disable** an authorized user (they're signed out at once, and their integration keys stop working), **Make admin** / **Remove admin**, or **Delete** an account with all its data. An admin can't disable, demote or delete themselves, so there is always at least one admin.
 - **Each user brings their own API keys.** Provider keys, provider order/options, the stop rule, search history and integration keys all belong to one user. Searches only ever use the keys of the user who started them, and users can't see each other's keys or searches. The *Public app URL* (for provider callbacks) is shared and only admins can change it.
-- **Security.** Passwords are hashed with scrypt. Sessions are random tokens in an `HttpOnly`, `SameSite=Lax` cookie (30 days), and only their SHA-256 is stored. State-changing requests from another origin are rejected. Saved provider keys are never sent back to the browser; only the last 4 characters are shown. There is no login rate limiting yet, so use strong passwords.
+- **Security.** Passwords are hashed with scrypt. Sessions are random tokens in an `HttpOnly`, `SameSite=Lax` cookie (30 days), and only their SHA-256 is stored. State-changing requests from another origin are rejected. Saved provider keys are never sent back to the browser; only the last 4 characters are shown. Integration keys are stored in full so their owner can view them again; they are only sent for one key at a time on request, never in lists. There is no login rate limiting yet, so use strong passwords.
 
 Provider webhooks (`/api/callbacks/...`) don't need a session; each step has its own unguessable callback token.
 
@@ -32,7 +33,7 @@ npm install
 npm run dev                    # http://localhost:3000
 ```
 
-Locally there's no public URL, so SignalHire and Apify automatically use **sync mode**. For SignalHire that's instant but only searches its own database. For Apify the request waits for the Actor run (up to 240s). To test waterfall mode locally, run a tunnel (e.g. `ngrok http 3000`) and paste its URL into *Settings → Public app URL*.
+Locally there's no public URL, so webhook-based providers (none are built in) can't receive callbacks. To test one locally, run a tunnel (e.g. `ngrok http 3000`) and paste its URL into *Settings → Public app URL*.
 
 ## How a search works (serverless design)
 
@@ -50,6 +51,7 @@ GET  /api/searches/:id        UI polls every 1.5s; also times out overdue callba
 - **Stop rule** (Settings): *email AND phone* (default), *email only*, or *always query every provider*.
 - **Saves credits.** Later providers are skipped once the rule is met. Prospeo is only asked to reveal a mobile number (10 credits) if no phone has been found yet.
 - **Multiple API keys per platform.** Keys are tried top to bottom. If a key is out of credits, invalid, disabled or rate-limited, the same platform is retried immediately with the next key, and the search records which key answered. Keys that ran out or failed in the last 24h (or are known to have 0 credits) are moved to the end of the order automatically, so they don't waste time on later searches. A key that recovers is used again as soon as it succeeds or passes a credit check.
+- **Daily credit check.** Once a day (06:00 UTC, set in `vercel.json`) Vercel Cron calls `GET /api/cron/check-credits`, which checks the remaining credits of every saved key whose platform supports it (keys of authorized users, enabled or not). Settings shows each key's credits and when they were last checked. Keys checked in the last 20 hours, for example with *Check*, are skipped. A key that turns out to be out of credits or invalid is marked like a failed search would mark it. The endpoint needs `Authorization: Bearer $CRON_SECRET`; without `CRON_SECRET` it refuses every request. Not on Vercel? Call it once a day from any scheduler with that header. Code: `lib/credit-check.ts`.
 - **Merged results.** Contacts are de-duplicated, and each one shows which providers found it, plus a *verified* badge when available.
 - **Email validation.** If you add an email validation service in Settings, every email found is checked before the stop rule is applied. See [Email validation](#email-validation).
 - **Robust.** A late callback is still saved to history. A step killed by the function time limit is marked *interrupted* and the waterfall continues. Running `advance()` concurrently is safe because of the row lock.
@@ -57,23 +59,15 @@ GET  /api/searches/:id        UI polls every 1.5s; also times out overdue callba
 
 ## Provider notes
 
-| | SignalHire | Prospeo | Findymail | Hunter.io | Apify |
-|---|---|---|---|---|---|
-| Endpoint | `POST https://www.signalhire.com/api/v1/candidate/search` | `POST https://api.prospeo.io/enrich-person` | `POST https://app.findymail.com/api/search/business-profile`, then `…/search/phone` | `GET https://api.hunter.io/v2/email-finder?linkedin_handle=…` | `POST https://api.apify.com/v2/acts/<actor>/runs` (or `…/run-sync-get-dataset-items`) |
-| Auth header | `apikey` | `X-KEY` | `Authorization: Bearer` | `X-API-KEY` | `Authorization: Bearer` |
-| Mode | Waterfall via callback (public URL), otherwise sync (`withoutWaterfall`) | Synchronous | Synchronous | Synchronous (retries while Hunter answers 202) | Async run with an ad-hoc webhook (public URL), otherwise sync (max 240s) |
-| Finds | Email + phone | Email + mobile | Email + phone (US only, none for EU citizens) | Work email (phone rarely) | Whatever the Actor returns: the default Actor gives email + mobile |
-| Cost | 1 credit per matched profile | Email: 1 credit. Mobile: 10 credits. No match: free. Same person again within 90 days: free | Email: 1 credit, phone: 10 credits, only when found. Phone is only requested if none was found yet | 1 credit, only when an email is found. Skipped by default once an email is found | Actor price. Default Actor: about $10 per 1,000 profiles |
-| Credits check | `GET /api/v1/credits` | `GET /account-information` | `GET /api/credits` | `GET /v2/account` | `GET /v2/users/me/limits` (shown as USD left this month) |
-| Rate limit | 600 profiles/min (trial: 5/min) | Per plan (HTTP 429 → automatic backoff) | Concurrent requests per plan (429 → next key) | 15 req/s, 500 req/min | Per plan; concurrent runs limit |
-
-### Apify setup
-
-Apify isn't a contact database. It runs an *Actor* (a scraper) from the Apify Store. The default is [`dev_fusion/linkedin-profile-scraper`](https://apify.com/dev_fusion/linkedin-profile-scraper), which needs no LinkedIn cookies and returns `email` and `mobileNumber`. Mobile numbers and API runs need a paid Apify plan for that Actor.
-
-1. Copy your API token from *Apify Console → Settings → API & Integrations* and add it under *Settings → Apify*.
-2. To use another Actor, set *Actor ID* (`user/actor-name`, from its Store URL) and *Actor input* to the JSON that Actor expects. Put `{{linkedinUrl}}` or `{{slug}}` where the profile goes, e.g. `{"username": "{{slug}}", "includeEmail": true}`. Emails and phones are read from the usual output fields (`email`, `emails`, `mobileNumber`, `phone`, `phoneNumbers`, …).
-3. Runs are capped at one result (`maxItems=1`) and at *Run time limit* seconds.
+| | Prospeo | Hunter.io |
+|---|---|---|
+| Endpoint | `POST https://api.prospeo.io/enrich-person` | `GET https://api.hunter.io/v2/email-finder?linkedin_handle=…` |
+| Auth header | `X-KEY` | `X-API-KEY` |
+| Mode | Synchronous | Synchronous (retries while Hunter answers 202) |
+| Finds | Email + mobile | Work email (phone rarely) |
+| Cost | Email: 1 credit. Mobile: 10 credits. No match: free. Same person again within 90 days: free | 1 credit, only when an email is found. Skipped by default once an email is found |
+| Credits check | `GET /account-information` | `GET /v2/account` |
+| Rate limit | Per plan (HTTP 429 → automatic backoff) | 15 req/s, 500 req/min |
 
 ## Email validation
 
@@ -104,7 +98,7 @@ To add another service, create `lib/validators/<id>.ts` exporting a `Validator` 
 1. Create `lib/providers/<id>.ts` that exports a `Provider` (see `lib/types.ts`; `prospeo.ts` is the simplest template):
    - `id`, `name`, `website`, `docs`, `keyHelp`, `options[]`. These are rendered automatically in Settings.
    - `lookup({ linkedinUrl, apiKey, options, need, callbackUrl })` returns `{ found, person, emails, phones, ... }`, or `{ waiting: true }` if results will arrive by webhook.
-   - Optional: `parseCallback(body, ctx)` for webhook APIs, served at `/api/callbacks/<id>/<token>`. It may be async (e.g. to fetch the results, see `apify.ts`) and can return `{ waiting: true }` again after sending a follow-up request.
+   - Optional: `parseCallback(body, ctx)` for webhook APIs, served at `/api/callbacks/<id>/<token>`. It may be async (e.g. to fetch the results with a follow-up request) and can return `{ waiting: true }` again after sending a follow-up request.
    - Optional: `credits(apiKey)`.
 2. Add it to the list in `lib/providers/index.ts`.
 
@@ -142,7 +136,7 @@ The engine tests cover email validation (invalid emails don't stop the waterfall
 
 Open **API Docs** at `/api-docs` for the integration guide. Import `/openapi.json` into platforms that support OpenAPI.
 
-Sign in, open **API Keys**, and create a labeled key for each integration. Copy the generated key when it appears. To rotate a key, create a replacement, update the integration, then revoke the original.
+Sign in, open **API Keys**, and create a labeled key for each integration. Your active keys stay listed there: use **Show** or **Copy** to see a key again (keys created before this feature only had their hash saved, so create a replacement for those). Revoking a key erases it. To rotate a key, create a replacement, update the integration, then revoke the original.
 
 Integration keys belong to the user who created them. Searches made with a key use that user's provider API keys and appear in their history. If an admin disables the user, their integration keys are rejected with HTTP 403. Send requests from your integration's backend over HTTPS.
 
