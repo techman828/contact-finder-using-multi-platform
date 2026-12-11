@@ -25,6 +25,7 @@ export interface KeyRow {
   enabled: boolean;
   credits: number | null;
   credits_checked_at: Date | null;
+  credits_reset_at: Date | null;
   last_error_code: string | null;
   last_error_at: Date | null;
   last_used_at: Date | null;
@@ -40,6 +41,7 @@ export function toPublicKey(k: KeyRow): PublicKey {
     enabled: k.enabled,
     credits: k.credits,
     creditsCheckedAt: k.credits_checked_at ? new Date(k.credits_checked_at).toISOString() : null,
+    creditsResetAt: k.credits_reset_at ? new Date(k.credits_reset_at).toISOString() : null,
     lastErrorCode: k.last_error_code,
     lastErrorAt: k.last_error_at ? new Date(k.last_error_at).toISOString() : null,
     lastUsedAt: k.last_used_at ? new Date(k.last_used_at).toISOString() : null,
@@ -100,11 +102,14 @@ export async function recordKeyError(id: number, code: string) {
     WHERE id = ${id}`;
 }
 
-/** Result of an explicit "Check credits". */
-export async function recordKeyCredits(id: number, credits: number | null) {
+/** Result of a credit check. A reset date the provider didn't give keeps the one last known, unless it has passed. */
+export async function recordKeyCredits(id: number, credits: number | null, resetsAt?: string | null) {
   const sql = await db();
+  const reset = resetsAt ?? null;
   await sql`
-    UPDATE api_keys SET credits = ${credits}, credits_checked_at = now(), last_error_code = NULL, last_error_at = NULL
+    UPDATE api_keys SET credits = ${credits}, credits_checked_at = now(), last_error_code = NULL, last_error_at = NULL,
+      credits_reset_at = CASE WHEN ${reset}::timestamptz IS NOT NULL THEN ${reset}::timestamptz
+                              WHEN credits_reset_at > now() THEN credits_reset_at END
     WHERE id = ${id}`;
 }
 

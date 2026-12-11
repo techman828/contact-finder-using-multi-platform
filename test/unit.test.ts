@@ -96,6 +96,11 @@ describe('prospeo', () => {
     mockFetch(() => json(400, { error: true, error_code: 'INSUFFICIENT_CREDITS' }));
     await expect(prospeo.lookup({ ...base, linkedinUrl: 'u' })).rejects.toMatchObject({ code: 'NO_CREDITS' });
   });
+
+  it('credits include the quota renewal date', async () => {
+    mockFetch(() => json(200, { error: false, response: { current_plan: 'STARTER', remaining_credits: 99, next_quota_renewal_days: 28, next_quota_renewal_date: '2026-12-26 21:23:39+00:00' } }));
+    expect(await prospeo.credits!('K')).toEqual({ credits: 99, plan: 'STARTER', resetsAt: '2026-12-26T21:23:39.000Z' });
+  });
 });
 
 describe('hunter', () => {
@@ -137,7 +142,7 @@ describe('hunter', () => {
     mockFetch(() => json(429, { errors: [{ id: 'usage_exceeded', code: 429 }] }));
     await expect(hunter.lookup(li)).rejects.toMatchObject({ code: 'NO_CREDITS' });
     mockFetch(() => json(200, { data: { plan_name: 'Starter', reset_date: '2026-12-01', requests: { credits: { used: 120, available: 500 } } } }));
-    expect(await hunter.credits!('K')).toEqual({ credits: 380, plan: 'Starter, resets 2026-12-01' });
+    expect(await hunter.credits!('K')).toEqual({ credits: 380, plan: 'Starter', resetsAt: '2026-12-01T00:00:00.000Z' });
   });
 });
 
@@ -203,7 +208,7 @@ describe('emailvalidation.io', () => {
     expect(await err(403, { message: 'x', error: { code: 'referrer_not_allowed' } })).toBe('ACCOUNT_DISABLED');
 
     mockFetch(() => json(200, { quotas: { month: { total: 100, used: 72, remaining: 28 }, credits: { remaining: 500 } }, plan: { name: 'free', renews_at: '2026-11-01T00:00:00+00:00' } }));
-    expect(await emailvalidation.credits!('K')).toEqual({ credits: 528, plan: 'free, renews 2026-11-01' });
+    expect(await emailvalidation.credits!('K')).toEqual({ credits: 528, plan: 'free', resetsAt: '2026-11-01T00:00:00.000Z' });
   });
 });
 
@@ -233,14 +238,14 @@ describe('bouncezero', () => {
       expect(await bouncezero.validate('a@b.co', 'K', {}).catch((e) => e.code)).toBe(code);
     }
     mockFetch((url) => json(200, url.endsWith('/user/balance') ? { credits_remaining: 7650, free_credits: 42, paid_credits: 7608 } : { quality_score: 100 }));
-    expect(await bouncezero.credits!('K')).toEqual({ credits: 7650, plan: null });
+    expect(await bouncezero.credits!('K')).toEqual({ credits: 7650, plan: null, resetsAt: null });
   });
 
   it('accepts a working key even when the balance endpoint rejects API keys', async () => {
     const calls = mockFetch((url) =>
       url.endsWith('/user/balance') ? json(401, { detail: 'Not authenticated' }) : json(200, { quality_score: 100 })
     );
-    expect(await bouncezero.credits!('bz_live_1')).toEqual({ credits: null, plan: null });
+    expect(await bouncezero.credits!('bz_live_1')).toEqual({ credits: null, plan: null, resetsAt: null });
     expect(calls[0].url).toBe('https://api.bouncezero.io/api/v1/analyze/list');
     expect(calls[0].headers['X-API-Key']).toBe('bz_live_1');
   });

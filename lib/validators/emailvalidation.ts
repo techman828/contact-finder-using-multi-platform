@@ -6,11 +6,11 @@
  *     status: valid | invalid | catch_all | risky | do_not_mail | unknown (spamtrap, abuse reserved)
  *  Cost: 1 request for a definitive result (deliverable / undeliverable). "unknown" results are free
  *  within a fair-use allowance; 4xx errors are free.
- *  GET https://api.emailvalidation.io/v1/status -> { quotas: { month: { remaining }, credits?: { remaining } }, plan: { name } }  (free)
+ *  GET https://api.emailvalidation.io/v1/status -> { quotas: { month: { remaining }, credits?: { remaining } }, plan: { name, renews_at } }  (free)
  *  Errors: 401 missing/invalid key, 403 plan_upgrade_required (catch_all=1 on a plan without it) or key/IP restrictions,
  *          422 validation error, 429 quota_exceeded | rate_limit_exceeded | concurrency_limit_exceeded.
  */
-import { ProviderError, httpJson } from '../http';
+import { ProviderError, httpJson, toIsoDate } from '../http';
 import type { ValidationStatus, Validator } from '../types';
 
 const BASE = 'https://api.emailvalidation.io/v1';
@@ -93,7 +93,8 @@ const emailvalidation: Validator = {
     const left = [month, packs].filter((n) => typeof n === 'number') as number[];
     return {
       credits: left.length ? left.reduce((a, n) => a + n, 0) : null,
-      plan: [b.plan?.name, b.plan?.renews_at && `renews ${String(b.plan.renews_at).slice(0, 10)}`].filter(Boolean).join(', ') || null,
+      plan: b.plan?.name || null,
+      resetsAt: toIsoDate(b.plan?.renews_at),
     };
   },
 };

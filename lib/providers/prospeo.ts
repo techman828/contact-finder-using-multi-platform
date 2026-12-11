@@ -5,9 +5,10 @@
  *  body { only_verified_email, enrich_mobile, data: { linkedin_url } }
  *  Cost: email = 1 credit, mobile = 10 credits (email included), no match = free,
  *        same record again within 90 days = free.
- *  GET https://api.prospeo.io/account-information -> { response: { remaining_credits, ... } }
+ *  GET https://api.prospeo.io/account-information
+ *  -> { response: { current_plan, remaining_credits, next_quota_renewal_date: 'YYYY-MM-DD hh:mm:ss+00:00', next_quota_renewal_days, ... } }
  */
-import { ProviderError, httpJson } from '../http';
+import { ProviderError, httpJson, toIsoDate } from '../http';
 import type { Contact, Provider } from '../types';
 
 const BASE = 'https://api.prospeo.io';
@@ -94,7 +95,11 @@ const prospeo: Provider = {
     const res = await httpJson(`${BASE}/account-information`, { headers: { 'X-KEY': apiKey }, retries: 0 });
     if (res.status !== 200 || res.body?.error) throw apiError(res.status, res.body);
     const r = res.body.response || {};
-    return { credits: r.remaining_credits ?? null, plan: r.current_plan || null };
+    const days = Number(r.next_quota_renewal_days);
+    const resetsAt =
+      toIsoDate(r.next_quota_renewal_date) ??
+      (r.next_quota_renewal_days != null && Number.isFinite(days) ? new Date(Date.now() + days * 86_400_000).toISOString() : null);
+    return { credits: r.remaining_credits ?? null, plan: r.current_plan || null, resetsAt };
   },
 };
 

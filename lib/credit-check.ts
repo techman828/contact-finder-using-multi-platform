@@ -44,7 +44,7 @@ export async function checkKeyCredits(key: KeyRow): Promise<boolean> {
   if (!credits) return false;
   try {
     const info = await credits(key.api_key);
-    await recordKeyCredits(key.id, info.credits);
+    await recordKeyCredits(key.id, info.credits, info.resetsAt);
     return true;
   } catch (err) {
     // Out of credits / invalid / disabled: remember it, like a failed search would. Other errors

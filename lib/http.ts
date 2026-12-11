@@ -64,4 +64,14 @@ export async function httpJson(
 }
 
 /** Normalise a phone number into a de-duplication key (digits only, keep a leading +). */
+/**
+ * A provider's date ("2026-12-01", "2026-12-01 21:23:39+00:00", ISO 8601, ...) as an ISO string,
+ * or null when it is missing or can't be read.
+ */
+export function toIsoDate(v: unknown): string | null {
+  if (typeof v !== 'string' || !v.trim()) return null;
+  const d = new Date(v.trim().replace(/^(\d{4}-\d{2}-\d{2}) /, '$1T'));
+  return Number.isNaN(d.getTime()) ? null : d.toISOString();
+}
+
 export const phoneKey = (p: string) => String(p).replace(/[^\d+]/g, '').replace(/(?!^)\+/g, '');

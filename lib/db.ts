@@ -148,6 +148,8 @@ const SCHEMA = `
   -- Everything a user creates belongs to them. Rows from before accounts existed (user_id NULL)
   -- are given to the first admin account (see lib/users.ts).
   ALTER TABLE api_keys ADD COLUMN IF NOT EXISTS user_id INT REFERENCES users(id) ON DELETE CASCADE;
+  -- When the key's credits next reset / renew, as reported by the provider's credit check.
+  ALTER TABLE api_keys ADD COLUMN IF NOT EXISTS credits_reset_at TIMESTAMPTZ;
   ALTER TABLE searches ADD COLUMN IF NOT EXISTS user_id INT REFERENCES users(id) ON DELETE CASCADE;
   ALTER TABLE integration_keys ADD COLUMN IF NOT EXISTS user_id INT REFERENCES users(id) ON DELETE CASCADE;
   ALTER TABLE api_keys DROP CONSTRAINT IF EXISTS api_keys_provider_api_key_key;

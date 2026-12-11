@@ -20,6 +20,7 @@ export const draftFromPublic = (k: PublicKey): DraftKey => ({ ...k, uid: `k${k.i
 export const keyStatusFields = (k: PublicKey) => ({
   credits: k.credits,
   creditsCheckedAt: k.creditsCheckedAt,
+  creditsResetAt: k.creditsResetAt,
   lastErrorCode: k.lastErrorCode,
   lastErrorAt: k.lastErrorAt,
   lastUsedAt: k.lastUsedAt,
@@ -45,6 +46,27 @@ function ago(iso: string | null | undefined) {
   if (s < 3600) return `${Math.floor(s / 60)}m ago`;
   if (s < 86400) return `${Math.floor(s / 3600)}h ago`;
   return `${Math.floor(s / 86400)}d ago`;
+}
+
+/** A reset date as the provider gives it: a calendar day (shown in UTC, so "2026-12-01" never reads as Nov 30). */
+const resetDay = (iso: string) =>
+  new Date(iso).toLocaleDateString(undefined, { day: 'numeric', month: 'short', year: 'numeric', timeZone: 'UTC' });
+
+function ResetDate({ k }: { k: DraftKey }) {
+  if (!k.creditsResetAt) {
+    return (
+      <span className="help" title="The provider didn't report when this key's credits reset (e.g. pay-as-you-go credits)">
+        {k.creditsCheckedAt ? 'no reset date' : 'reset date unknown'}
+      </span>
+    );
+  }
+  const days = Math.ceil((new Date(k.creditsResetAt).getTime() - Date.now()) / 86_400_000);
+  const when = days <= 0 ? 'due — check again' : days === 1 ? 'tomorrow' : `in ${days}d`;
+  return (
+    <span className={`chip ${days <= 0 ? 'warn' : ''}`} title={`Credits reset ${new Date(k.creditsResetAt).toLocaleString()}`}>
+      resets {resetDay(k.creditsResetAt)} ({when})
+    </span>
+  );
 }
 
 const maskRaw = (k: string) => (k.length > 8 ? `••••${k.slice(-4)}` : '••••');
@@ -75,7 +97,9 @@ function KeyStatus({ k }: { k: DraftKey }) {
     );
   }
   if (k.lastUsedAt) parts.push(<span key="u" className="help">used {ago(k.lastUsedAt)}</span>);
-  return parts.length ? <>{parts}</> : <span className="help">not checked yet</span>;
+  if (!parts.length) parts.push(<span key="n" className="help">not checked yet</span>);
+  parts.push(<ResetDate key="r" k={k} />);
+  return <>{parts}</>;
 }
 
 export default function KeyList({
@@ -133,10 +157,11 @@ export default function KeyList({
     patch(k.uid, { check: { ok: true, text: 'Checking…' } }, { silent: true });
     try {
       const r = k.id
-        ? await api<{ credits: number | null; plan?: string; key: PublicKey }>(`/api/keys/${k.id}/credits`, { method: 'POST' })
-        : await api<{ credits: number | null; plan?: string }>(`/api/providers/${providerId}/credits`, { method: 'POST', body: { apiKey: k.apiKey } });
+        ? await api<{ credits: number | null; plan?: string; resetsAt?: string | null; key: PublicKey }>(`/api/keys/${k.id}/credits`, { method: 'POST' })
+        : await api<{ credits: number | null; plan?: string; resetsAt?: string | null }>(`/api/providers/${providerId}/credits`, { method: 'POST', body: { apiKey: k.apiKey } });
       const fresh = 'key' in r && r.key ? keyStatusFields(r.key as PublicKey) : {};
-      patch(k.uid, { ...fresh, check: { ok: true, text: `✓ ${r.credits ?? '?'} credits${r.plan ? ` (${r.plan})` : ''}` } }, { silent: true });
+      const reset = r.resetsAt ? ` · resets ${resetDay(r.resetsAt)}` : ' · no reset date';
+      patch(k.uid, { ...fresh, check: { ok: true, text: `✓ ${r.credits ?? '?'} credits${r.plan ? ` (${r.plan})` : ''}${reset}` } }, { silent: true });
     } catch (e: any) {
       patch(k.uid, { check: { ok: false, text: `✕ ${e.message}` } }, { silent: true });
     }

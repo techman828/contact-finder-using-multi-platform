@@ -124,6 +124,8 @@ export interface LookupInput {
 export interface CreditsInfo {
   credits: number | null;
   plan?: string | null;
+  /** When the plan's credits next reset / renew (ISO 8601), if the provider says. */
+  resetsAt?: string | null;
 }
 
 export interface Provider {
@@ -182,6 +184,8 @@ export interface PublicKey {
   enabled: boolean;
   credits: number | null;
   creditsCheckedAt: string | null;
+  /** When the key's credits next reset (ISO 8601), as last reported by the provider. */
+  creditsResetAt: string | null;
   lastErrorCode: string | null;
   lastErrorAt: string | null;
   lastUsedAt: string | null;

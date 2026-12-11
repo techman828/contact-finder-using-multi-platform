@@ -5,9 +5,9 @@
  *  -> { data: { email, score, verification: { status }, first_name, last_name, position, company, phone_number, ... } }
  *  202 = still processing (retry with the same parameters). No email found: data.email = null.
  *  Cost: 1 credit, only when an email is found.
- *  GET https://api.hunter.io/v2/account -> { data: { plan_name, requests: { credits|searches: { used, available } } } }
+ *  GET https://api.hunter.io/v2/account -> { data: { plan_name, reset_date: 'YYYY-MM-DD', requests: { credits|searches: { used, available } } } }
  */
-import { ProviderError, httpJson } from '../http';
+import { ProviderError, httpJson, toIsoDate } from '../http';
 import { profileSlug } from '../linkedin';
 import type { Contact, Provider } from '../types';
 
@@ -100,7 +100,7 @@ const hunter: Provider = {
     const d = res.body?.data || {};
     const bucket = d.requests?.credits ?? d.requests?.searches;
     const left = bucket && Number.isFinite(bucket.available - bucket.used) ? Math.max(0, bucket.available - bucket.used) : null;
-    return { credits: left, plan: [d.plan_name, d.reset_date && `resets ${d.reset_date}`].filter(Boolean).join(', ') || null };
+    return { credits: left, plan: d.plan_name || null, resetsAt: toIsoDate(d.reset_date) };
   },
 };
 

@@ -115,7 +115,8 @@ const bouncezero: Validator = {
     // Best effort: the balance endpoint currently rejects API keys, so a failure here says nothing about the key.
     const res = await httpJson(`${BASE}/user/balance`, { headers: { 'X-API-Key': apiKey }, retries: 0 }).catch(() => null);
     const b = res?.status === 200 ? res.body || {} : {};
-    return { credits: typeof b.credits_remaining === 'number' ? b.credits_remaining : null, plan: null };
+    // Credits are bought in packs and don't reset, so there is no reset date.
+    return { credits: typeof b.credits_remaining === 'number' ? b.credits_remaining : null, plan: null, resetsAt: null };
   },
 };
 

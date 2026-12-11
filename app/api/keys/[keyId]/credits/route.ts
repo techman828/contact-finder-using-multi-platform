@@ -15,7 +15,7 @@ export const POST = handle(async (req: Request, { params }: { params: Promise<{ 
   if (!p?.credits) return NextResponse.json({ error: 'Provider does not support credit checks' }, { status: 404 });
   try {
     const info = await p.credits(key.api_key);
-    await recordKeyCredits(key.id, info.credits);
+    await recordKeyCredits(key.id, info.credits, info.resetsAt);
     return NextResponse.json({ ...info, key: toPublicKey((await getKey(key.id))!) });
   } catch (err: any) {
     if (err instanceof ProviderError && FAILOVER_CODES.has(err.code)) await recordKeyError(key.id, err.code);

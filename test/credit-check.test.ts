@@ -59,7 +59,7 @@ describe('checkAllKeyCredits', () => {
     vi.spyOn(providerById.hunter, 'credits').mockImplementation(async (apiKey: string) => {
       if (apiKey === 'empty') throw new ProviderError('NO_CREDITS', 'out');
       if (apiKey === 'down') throw new ProviderError('NETWORK_ERROR', 'down');
-      return { credits: 42, plan: null };
+      return { credits: 42, plan: null, resetsAt: '2027-01-01T00:00:00.000Z' };
     });
     vi.spyOn(console, 'error').mockImplementation(() => {});
 
@@ -68,7 +68,7 @@ describe('checkAllKeyCredits', () => {
     const updates = sql.mock.calls.slice(1).map((c) => ({ text: c[0].join('?'), values: c.slice(1) }));
     expect(updates).toHaveLength(2);
     const credits = updates.find((u) => u.text.includes('credits_checked_at = now()'))!;
-    expect(credits.values).toEqual([42, 1]);
+    expect(credits.values).toEqual([42, '2027-01-01T00:00:00.000Z', '2027-01-01T00:00:00.000Z', 1]);
     const error = updates.find((u) => u.text.includes('last_error_code = ?'))!;
     expect(error.values).toEqual(['NO_CREDITS', 'NO_CREDITS', 2]);
   });
