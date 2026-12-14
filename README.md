@@ -1,6 +1,6 @@
 # Contact Finder
 
-A Next.js app for Vercel. Paste a LinkedIn profile URL and get emails and phone numbers. Providers are tried in order (a "waterfall"): by default Prospeo, then Hunter.io (reorder them in Settings). It stops once it has what you need. Every search is saved to history in Postgres.
+A Next.js app for Vercel. Paste a LinkedIn profile URL and get emails and phone numbers. Providers are tried in order (a "waterfall"): by default Prospeo, then Hunter.io, then Icypeas (reorder them in Settings). It stops once it has what you need. Every search is saved to history in Postgres.
 
 ## Deploy to Vercel
 
@@ -59,15 +59,15 @@ GET  /api/searches/:id        UI polls every 1.5s; also times out overdue callba
 
 ## Provider notes
 
-| | Prospeo | Hunter.io |
-|---|---|---|
-| Endpoint | `POST https://api.prospeo.io/enrich-person` | `GET https://api.hunter.io/v2/email-finder?linkedin_handle=…` |
-| Auth header | `X-KEY` | `X-API-KEY` |
-| Mode | Synchronous | Synchronous (retries while Hunter answers 202) |
-| Finds | Email + mobile | Work email (phone rarely) |
-| Cost | Email: 1 credit. Mobile: 10 credits. No match: free. Same person again within 90 days: free | 1 credit, only when an email is found. Skipped by default once an email is found |
-| Credits check | `GET /account-information` | `GET /v2/account` |
-| Rate limit | Per plan (HTTP 429 → automatic backoff) | 15 req/s, 500 req/min |
+| | Prospeo | Hunter.io | Icypeas |
+|---|---|---|---|
+| Endpoint | `POST https://api.prospeo.io/enrich-person` | `GET https://api.hunter.io/v2/email-finder?linkedin_handle=…` | 1. `GET https://app.icypeas.com/api/scrape/profile?url=…` (name + current company) 2. `POST /api/email-search` `{ firstname, lastname, domainOrCompany }`, polled with `POST /api/bulk-single-searchs/read` 3. optional `POST /api/sync/phone-search` `{ profileUrl }` |
+| Auth header | `X-KEY` | `X-API-KEY` | `Authorization: <key>` (no `Bearer`) |
+| Mode | Synchronous | Synchronous (retries while Hunter answers 202) | Synchronous profile scrape and phone search; the email search is polled every 3s for up to 60s |
+| Finds | Email + mobile | Work email (phone rarely) | Work email + phone (optional) |
+| Cost | Email: 1 credit. Mobile: 10 credits. No match: free. Same person again within 90 days: free | 1 credit, only when an email is found. Skipped by default once an email is found | Profile: 1.5 credits. Email: 1 credit when found. Phone: 20 credits when found (off by default) |
+| Credits check | `GET /account-information` | `GET /v2/account` | Not available: Icypeas's only credits endpoint needs the account email, not just the key |
+| Rate limit | Per plan (HTTP 429 → automatic backoff) | 15 req/s, 500 req/min | Email search 10 req/s, result reads 30/min, profile scrape 20 req/s (HTTP 429 → automatic backoff) |
 
 ## Email validation
 

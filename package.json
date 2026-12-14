@@ -2,7 +2,7 @@
   "name": "contact-finder",
   "version": "2.0.0",
   "private": true,
-  "description": "Find emails and phone numbers from a LinkedIn profile URL using a waterfall of enrichment providers (Prospeo, Hunter.io).",
+  "description": "Find emails and phone numbers from a LinkedIn profile URL using a waterfall of enrichment providers (Prospeo, Hunter.io, Icypeas).",
   "scripts": {
     "dev": "next dev",
     "build": "next build",

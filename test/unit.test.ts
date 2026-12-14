@@ -2,6 +2,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { normalizeLinkedinUrl } from '@/lib/linkedin';
 import prospeo from '@/lib/providers/prospeo';
 import hunter from '@/lib/providers/hunter';
+import icypeas, { companyDomain, polling } from '@/lib/providers/icypeas';
 import type { ProviderResult } from '@/lib/types';
 import { mergeResults, usableEmails } from '@/lib/waterfall';
 import emailvalidation from '@/lib/validators/emailvalidation';
@@ -143,6 +144,95 @@ describe('hunter', () => {
     await expect(hunter.lookup(li)).rejects.toMatchObject({ code: 'NO_CREDITS' });
     mockFetch(() => json(200, { data: { plan_name: 'Starter', reset_date: '2026-12-01', requests: { credits: { used: 120, available: 500 } } } }));
     expect(await hunter.credits!('K')).toEqual({ credits: 380, plan: 'Starter', resetsAt: '2026-12-01T00:00:00.000Z' });
+  });
+});
+
+describe('icypeas', () => {
+  const li = { ...base, linkedinUrl: 'https://www.linkedin.com/in/jane-doe' };
+  const profile = {
+    success: true,
+    status: 'FOUND',
+    result: {
+      firstname: 'Jane',
+      lastname: 'Doe',
+      headline: 'CTO at Acme',
+      worksFor: [
+        { name: 'Old Co', endDate: '2020-01-01T00:00:00.000Z', company: { name: 'Old Co', website: 'https://old.example' } },
+        { name: 'Acme', jobTitle: 'CTO', endDate: '0000-01-01T00:00:00.000Z', company: { name: 'Acme', website: 'https://www.acme.com/about' } },
+      ],
+    },
+  };
+  const done = (status: string, emails: unknown[]) => ({ success: true, items: [{ _id: 'S1', status, results: { emails } }], total: 1 });
+  polling.intervalMs = 1;
+
+  function icy(read: () => unknown, phone: unknown = { success: true, status: 'NOT_FOUND', phones: [] }) {
+    return mockFetch((url) => {
+      const path = new URL(url).pathname;
+      if (path === '/api/scrape/profile') return json(200, profile);
+      if (path === '/api/email-search') return json(200, { success: true, item: { _id: 'S1', status: 'NONE' } });
+      if (path === '/api/bulk-single-searchs/read') return json(200, read());
+      if (path === '/api/sync/phone-search') return json(200, phone);
+      return json(404, {});
+    });
+  }
+
+  it('scrapes the profile, then searches and polls the email on the current company domain', async () => {
+    let reads = 0;
+    const calls = icy(() => (++reads < 2 ? done('IN_PROGRESS', []) : done('DEBITED', [{ email: 'jane@acme.com', certainty: 'ultra_sure' }])));
+    const r = (await icypeas.lookup({ ...li, need: { email: true, phone: false } })) as ProviderResult;
+    expect(new URL(calls[0].url).searchParams.get('url')).toBe(li.linkedinUrl);
+    expect((calls[0].headers as any).Authorization).toBe('K');
+    expect(calls[1].body).toEqual({ firstname: 'Jane', lastname: 'Doe', domainOrCompany: 'acme.com' });
+    expect(calls[2].body).toEqual({ id: 'S1' });
+    expect(calls).toHaveLength(4);
+    expect(r).toMatchObject({ found: true, person: { fullName: 'Jane Doe', headline: 'CTO at Acme', company: 'Acme' } });
+    expect(r.emails).toEqual([{ value: 'jane@acme.com', type: 'work', verified: true, confidence: 99 }]);
+    expect(r.phones).toEqual([]);
+  });
+
+  it('finds a phone only when asked and still missing', async () => {
+    const calls = icy(() => done('NOT_FOUND', []), { success: true, status: 'FOUND', phones: ['+33600000000'] });
+    const r = (await icypeas.lookup({ ...li, options: { findPhone: true }, need: { email: false, phone: true } })) as ProviderResult;
+    expect(calls.map((c) => new URL(c.url).pathname)).toEqual(['/api/sync/phone-search']);
+    expect(calls[0].body).toEqual({ profileUrl: li.linkedinUrl });
+    expect(r).toMatchObject({ found: true, phones: [{ value: '+33600000000' }] });
+    expect(await icypeas.lookup({ ...li, need: { email: false, phone: true } })).toMatchObject({ found: false, message: expect.stringMatching(/Skipped/) });
+  });
+
+  it('drops probable emails when asked, and handles no result', async () => {
+    icy(() => done('FOUND', [{ email: 'jane@acme.com', certainty: 'probable' }]));
+    expect(await icypeas.lookup({ ...li, options: { onlySure: true } })).toMatchObject({ found: false, message: expect.stringMatching(/probable/) });
+    icy(() => done('NOT_FOUND', []));
+    expect(await icypeas.lookup(li)).toMatchObject({ found: false, emails: [] });
+    mockFetch(() => json(200, { success: true, status: 'NOT_FOUND', result: null }));
+    expect(await icypeas.lookup(li)).toMatchObject({ found: false, message: 'Profile not found' });
+  });
+
+  it('keeps a found email when the phone search fails', async () => {
+    icy(() => done('FOUND', [{ email: 'jane@acme.com', certainty: 'very_sure' }]), {
+      success: false,
+      validationErrors: [{ type: 'InsufficientCredits', message: 'insufficient_credits' }],
+    });
+    const r = (await icypeas.lookup({ ...li, options: { findPhone: true } })) as ProviderResult;
+    expect(r).toMatchObject({ found: true, emails: [{ value: 'jane@acme.com' }], message: expect.stringMatching(/Phone search failed/) });
+  });
+
+  it('maps errors', async () => {
+    mockFetch(() => json(401, { error: 'UnauthorizedAccessError', status: 401 }));
+    await expect(icypeas.lookup(li)).rejects.toMatchObject({ code: 'INVALID_API_KEY' });
+    mockFetch(() => json(200, { success: false, validationErrors: [{ type: 'InsufficientCredits', message: 'insufficient_credits' }] }));
+    await expect(icypeas.lookup(li)).rejects.toMatchObject({ code: 'NO_CREDITS' });
+    mockFetch(() => json(200, { success: false, validationErrors: [{ type: 'UnpaidSubscriptionError' }] }));
+    await expect(icypeas.lookup(li)).rejects.toMatchObject({ code: 'ACCOUNT_DISABLED' });
+    icy(() => done('INSUFFICIENT_FUNDS', []));
+    await expect(icypeas.lookup(li)).rejects.toMatchObject({ code: 'NO_CREDITS' });
+  });
+
+  it('reads the company domain from its website', () => {
+    expect(companyDomain('https://www.Acme.com/about')).toBe('acme.com');
+    expect(companyDomain('acme.io')).toBe('acme.io');
+    expect(companyDomain('https://www.linkedin.com/company/acme')).toBeNull();
+    expect(companyDomain('')).toBeNull();
   });
 });
 

@@ -12,6 +12,7 @@
 import type { Provider } from '../types';
 import prospeo from './prospeo';
 import hunter from './hunter';
+import icypeas from './icypeas';
 
-export const providers: Provider[] = [prospeo, hunter];
+export const providers: Provider[] = [prospeo, hunter, icypeas];
 export const providerById: Record<string, Provider> = Object.fromEntries(providers.map((p) => [p.id, p]));
