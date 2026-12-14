@@ -71,7 +71,7 @@ function ResetDate({ k }: { k: DraftKey }) {
 
 const maskRaw = (k: string) => (k.length > 8 ? `••••${k.slice(-4)}` : '••••');
 
-function KeyStatus({ k }: { k: DraftKey }) {
+function KeyStatus({ k, canCheckCredits }: { k: DraftKey; canCheckCredits: boolean }) {
   if (k.check) return <span className={`help ${k.check.ok ? 'ok-text' : 'err-text'}`}>{k.check.text}</span>;
   if (!k.id) return <span className="chip">not saved yet</span>;
   const parts: React.ReactNode[] = [];
@@ -97,8 +97,9 @@ function KeyStatus({ k }: { k: DraftKey }) {
     );
   }
   if (k.lastUsedAt) parts.push(<span key="u" className="help">used {ago(k.lastUsedAt)}</span>);
-  if (!parts.length) parts.push(<span key="n" className="help">not checked yet</span>);
-  parts.push(<ResetDate key="r" k={k} />);
+  if (!parts.length && canCheckCredits) parts.push(<span key="n" className="help">not checked yet</span>);
+  // Only providers with a credit check can report a reset date; for the others it would stay "unknown" forever.
+  if (canCheckCredits) parts.push(<ResetDate key="r" k={k} />);
   return <>{parts}</>;
 }
 
@@ -200,7 +201,7 @@ export default function KeyList({
                 aria-label="Key label"
               />
               <code className="key-preview">{k.id ? k.preview : maskRaw(k.apiKey || '')}</code>
-              <span className="key-status"><KeyStatus k={k} /></span>
+              <span className="key-status"><KeyStatus k={k} canCheckCredits={canCheckCredits} /></span>
               <span className="key-actions">
                 {canCheckCredits && <button className="btn small" onClick={() => check(k)}>Check</button>}
                 <label className="switch" title={k.enabled ? 'Enabled' : 'Disabled'}>
