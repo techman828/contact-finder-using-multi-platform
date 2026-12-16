@@ -71,7 +71,7 @@ GET  /api/searches/:id        UI polls every 1.5s; also times out overdue callba
 
 ## Email validation
 
-*Settings → Email validation* lists the validation services: emailvalidation.io and BounceZero. Add API keys and reorder them the same way as the finders. Several keys per service work, with the same failover.
+*Settings → Email validation* lists the validation services: emailvalidation.io, BounceZero and Emailable. Add API keys and reorder them the same way as the finders. Several keys per service work, with the same failover.
 
 - **When.** Inside the waterfall, right after a provider returns emails and before the stop rule is checked. An email found by several providers is checked once. Late webhook results are checked too.
 - **Which service.** The first enabled service with a key. If it can't answer (key out of credits, invalid or rate-limited → next key; other error or an *unknown* result → next service), the next one is tried.
@@ -79,15 +79,15 @@ GET  /api/searches/:id        UI polls every 1.5s; also times out overdue callba
 - **Invalid emails** stay in the results, struck through and listed last, but don't count as found. The stop rule ignores them, Hunter's "skip when an email was found" ignores them, and a search whose only emails are invalid (and no phone) ends as *not found*. The CSV export puts them in a separate *Invalid emails* column. `unknown` emails count as found, so a validator outage doesn't make every search run every provider.
 - With no validation service set up, nothing changes.
 
-| | emailvalidation.io | BounceZero |
-|---|---|---|
-| Endpoint | `GET https://api.emailvalidation.io/v1/info?email=…` | `POST https://api.bouncezero.io/api/v1/verify` `{ email }` |
-| Auth header | `apikey` | `X-API-Key` |
-| Verdict mapping | `status`: valid → valid · catch_all, risky → risky · invalid, do_not_mail, spamtrap, abuse → invalid · unknown → unknown | `metadata.internal_classification`: verified, likely_valid → valid · catch_all, risky → risky · invalid, disposable, spamtrap → invalid · unknown, error → unknown |
-| Bulk | — (its bulk API is asynchronous and can take hours, so addresses are checked one at a time) | `POST https://api.bouncezero.io/api/v1/verify/batch` `{ emails }`: up to 100 addresses in one synchronous call |
-| Cost | 1 request for a definite answer. *unknown* is free within a fair-use allowance | 1 credit, refunded when the address couldn't be verified |
-| Options | Catch-all detection (plan-dependent), SMTP time limit (3–60s, default 20) | — |
-| Credits check | `GET /v1/status` (monthly quota + credit packs) | `GET /api/v1/user/balance` |
+| | emailvalidation.io | BounceZero | Emailable |
+|---|---|---|---|
+| Endpoint | `GET https://api.emailvalidation.io/v1/info?email=…` | `POST https://api.bouncezero.io/api/v1/verify` `{ email }` | `GET https://api.emailable.com/v1/verify?email=…` (HTTP 249 "try again" → asked again twice, 3s apart, then *unknown*) |
+| Auth header | `apikey` | `X-API-Key` | `Authorization: Bearer <key>` (secret key `live_…`; `test_…` keys give simulated answers) |
+| Verdict mapping | `status`: valid → valid · catch_all, risky → risky · invalid, do_not_mail, spamtrap, abuse → invalid · unknown → unknown | `metadata.internal_classification`: verified, likely_valid → valid · catch_all, risky → risky · invalid, disposable, spamtrap → invalid · unknown, error → unknown | `state`: deliverable → valid · risky → risky · undeliverable → invalid · unknown → unknown. Detail: disposable / accept_all / role when flagged, else `reason` |
+| Bulk | — (its bulk API is asynchronous and can take hours, so addresses are checked one at a time) | `POST https://api.bouncezero.io/api/v1/verify/batch` `{ emails }`: up to 100 addresses in one synchronous call | — (`POST /v1/batch` is asynchronous, so addresses are checked one at a time) |
+| Cost | 1 request for a definite answer. *unknown* is free within a fair-use allowance | 1 credit, refunded when the address couldn't be verified | 1 credit, refunded for *unknown* results. Credits don't expire |
+| Options | Catch-all detection (plan-dependent), SMTP time limit (3–60s, default 20) | — | Accept-all detection (slower, off by default), time limit (2–10s, default 5) |
+| Credits check | `GET /v1/status` (monthly quota + credit packs) | `GET /api/v1/user/balance` | `GET /v1/account` (`available_credits`) |
 
 When several emails are validated together (a search that found more than one, or a bulk request to the [validation API](#email-validation-api)), a service with a batch call (`validateBatch`, BounceZero) gets them all in one call. Emails it leaves out, or that it answers *unknown*, go to the next service as usual.
 

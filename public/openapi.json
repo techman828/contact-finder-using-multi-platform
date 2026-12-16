@@ -508,7 +508,7 @@
               "by": {
                 "type": "string",
                 "nullable": true,
-                "description": "Validator that gave the verdict (e.g. emailvalidation, bouncezero); null when none could answer."
+                "description": "Validator that gave the verdict (e.g. emailvalidation, bouncezero, emailable); null when none could answer."
               },
               "detail": {
                 "type": "string",
@@ -562,7 +562,7 @@
           "by": {
             "type": "string",
             "nullable": true,
-            "description": "Validator that gave the verdict (e.g. emailvalidation, bouncezero); null when none could answer."
+            "description": "Validator that gave the verdict (e.g. emailvalidation, bouncezero, emailable); null when none could answer."
           },
           "detail": {
             "type": "string",

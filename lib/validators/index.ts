@@ -10,6 +10,7 @@
 import type { Validator } from '../types';
 import emailvalidation from './emailvalidation';
 import bouncezero from './bouncezero';
+import emailable from './emailable';
 
-export const validators: Validator[] = [emailvalidation, bouncezero];
+export const validators: Validator[] = [emailvalidation, bouncezero, emailable];
 export const validatorById: Record<string, Validator> = Object.fromEntries(validators.map((v) => [v.id, v]));

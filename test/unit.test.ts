@@ -7,6 +7,7 @@ import type { ProviderResult } from '@/lib/types';
 import { mergeResults, usableEmails } from '@/lib/waterfall';
 import emailvalidation from '@/lib/validators/emailvalidation';
 import bouncezero from '@/lib/validators/bouncezero';
+import emailable, { retry249 } from '@/lib/validators/emailable';
 
 const json = (status: number, body: unknown, headers: Record<string, string> = {}) =>
   new Response(JSON.stringify(body), { status, headers: { 'content-type': 'application/json', ...headers } });
@@ -343,5 +344,63 @@ describe('bouncezero', () => {
   it('reports a wrong key from the key check', async () => {
     mockFetch(() => json(401, { detail: 'Invalid API key' }));
     expect(await bouncezero.credits!('bad').catch((e) => e.code)).toBe('INVALID_API_KEY');
+  });
+});
+
+describe('emailable', () => {
+  it('verifies with a Bearer key and maps the state', async () => {
+    const calls = mockFetch(() =>
+      json(200, { email: 'j@acme.com', state: 'deliverable', reason: 'accepted_email', score: 100, accept_all: false, role: false, disposable: false })
+    );
+    expect(await emailable.validate('j@acme.com', 'live_1', { acceptAll: true, timeoutSec: 99 })).toMatchObject({
+      status: 'valid',
+      detail: 'accepted_email',
+      score: 100,
+    });
+    expect(calls[0].url).toBe('https://api.emailable.com/v1/verify?email=j%40acme.com&timeout=10&accept_all=true');
+    expect(calls[0].headers.Authorization).toBe('Bearer live_1');
+  });
+
+  it.each([
+    [{ state: 'risky', reason: 'low_deliverability', accept_all: true, score: 60 }, 'risky', 'accept_all'],
+    [{ state: 'risky', reason: 'low_quality', role: true, score: 50 }, 'risky', 'role'],
+    [{ state: 'undeliverable', reason: 'rejected_email', score: 0 }, 'invalid', 'rejected_email'],
+    [{ state: 'undeliverable', reason: 'invalid_domain', disposable: true, score: 0 }, 'invalid', 'disposable'],
+    [{ state: 'unknown', reason: 'no_connect', score: null }, 'unknown', 'no_connect'],
+    [{ state: 'something_new' }, 'unknown', null],
+  ])('%o -> %s', async (body, status, detail) => {
+    mockFetch(() => json(200, body));
+    expect(await emailable.validate('a@b.co', 'K', {})).toMatchObject({ status, detail });
+  });
+
+  it('asks again while Emailable answers 249, then gives up as unknown', async () => {
+    const wait = retry249.waitMs;
+    retry249.waitMs = 0;
+    try {
+      let n = 0;
+      mockFetch(() => (n++ < 1 ? json(249, { message: 'Please send your request again.' }) : json(200, { state: 'deliverable', reason: 'accepted_email', score: 99 })));
+      expect((await emailable.validate('a@b.co', 'K', {})).status).toBe('valid');
+      expect(n).toBe(2);
+
+      const calls = mockFetch(() => json(249, { message: 'Please send your request again.' }));
+      expect(await emailable.validate('a@b.co', 'K', {})).toMatchObject({ status: 'unknown', detail: 'timeout' });
+      expect(calls).toHaveLength(retry249.attempts + 1);
+    } finally {
+      retry249.waitMs = wait;
+    }
+  });
+
+  it('maps errors and reads the account', async () => {
+    for (const [status, code] of [[401, 'INVALID_API_KEY'], [402, 'NO_CREDITS'], [403, 'INVALID_API_KEY'], [429, 'RATE_LIMITED'], [400, 'INVALID_REQUEST'], [503, 'PROVIDER_ERROR']] as const) {
+      mockFetch(() => json(status, { message: 'nope' }));
+      expect(await emailable.validate('a@b.co', 'K', {}).catch((e) => e.code)).toBe(code);
+    }
+    const calls = mockFetch(() => json(200, { owner_email: 'john@smith.com', available_credits: 1337 }));
+    expect(await emailable.credits!('live_1')).toEqual({ credits: 1337, plan: null, resetsAt: null });
+    expect(calls[0].url).toBe('https://api.emailable.com/v1/account');
+    expect(calls[0].headers.Authorization).toBe('Bearer live_1');
+
+    mockFetch(() => json(403, { message: 'Invalid API key' }));
+    expect(await emailable.credits!('bad').catch((e) => e.code)).toBe('INVALID_API_KEY');
   });
 });
