@@ -88,7 +88,7 @@ export default function SettingsView() {
   const [data, setData] = useState<PublicSettings | null>(null);
   const [drafts, setDrafts] = useState<Draft[]>([]);
   const [validators, setValidators] = useState<Draft[]>([]);
-  const [stopWhen, setStopWhen] = useState<StopRule>('email_and_phone');
+  const [stopWhen, setStopWhen] = useState<StopRule>('email');
   const [publicUrl, setPublicUrl] = useState('');
   const [status, setStatus] = useState<SaveStatus>('idle');
   const [error, setError] = useState<string | null>(null);

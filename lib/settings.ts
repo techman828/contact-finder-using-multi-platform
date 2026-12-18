@@ -5,8 +5,8 @@ import type { OptionDef, Options, PublicProvider, PublicSettings, StopRule } fro
 import { validatorById, validators } from './validators';
 
 export const STOP_RULES: Record<StopRule, string> = {
-  email_and_phone: 'Stop once an email AND a phone are found',
   email: 'Stop once an email is found',
+  email_and_phone: 'Stop once an email AND a phone are found',
   never: 'Always query every provider',
 };
 
@@ -16,7 +16,7 @@ interface General {
   /** App-wide (admins only): overrides the auto-detected public URL used for provider callbacks. */
   publicUrl: string;
 }
-const DEFAULT_STOP: StopRule = 'email_and_phone';
+const DEFAULT_STOP: StopRule = 'email';
 
 /** Who the settings belong to. */
 export interface SettingsOwner {
