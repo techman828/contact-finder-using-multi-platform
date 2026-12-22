@@ -52,7 +52,10 @@ function ContactRow({
         ) : (
           c.verified && <span className="chip ok">verified</span>
         )}
-        {c.sources.map((s) => <span key={s} className="chip">{s}</span>)}
+        {kind === 'email' && !c.sources?.length && <span className="chip">Source unknown</span>}
+        {c.sources?.map((s) => (
+          <span key={s} className="chip">{kind === 'email' ? `Found by ${providerName(s)}` : s}</span>
+        ))}
       </div>
       <button className="btn small ghost" onClick={() => onCopy(c.value)}>Copy</button>
     </div>

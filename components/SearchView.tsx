@@ -3,7 +3,7 @@
 import Link from 'next/link';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { profileSlug } from '@/lib/linkedin';
-import type { PublicSettings, Search } from '@/lib/types';
+import type { MergedContact, PublicSettings, Search } from '@/lib/types';
 import { api, useToast } from './client';
 import ResultCard from './ResultCard';
 
@@ -118,8 +118,17 @@ export default function SearchView() {
   }
 
   const ready = settings?.providers.some((p) => p.enabled && p.keys.some((k) => k.enabled));
-  const contacts = (arr: { value: string }[]) =>
-    arr.length ? arr.map((c) => <div key={c.value}>{c.value}</div>) : <span className="muted">—</span>;
+  const contacts = (arr: MergedContact[], showSources = false) =>
+    arr.length ? arr.map((c) => (
+      <div key={c.value}>
+        <div>{c.value}</div>
+        {showSources && (
+          <small className="muted">
+            {c.sources?.length ? `Found by ${c.sources.map(providerName).join(', ')}` : 'Source unknown'}
+          </small>
+        )}
+      </div>
+    )) : <span className="muted">—</span>;
 
   return (
     <>
@@ -193,7 +202,7 @@ export default function SearchView() {
                     </div>
                     <div className="slug">{slug}</div>
                   </td>
-                  <td className="list">{contacts(r.emails)}</td>
+                  <td className="list">{contacts(r.emails, true)}</td>
                   <td className="list">{contacts(r.phones)}</td>
                   <td className="date">{new Date(r.created_at).toLocaleString()}</td>
                   <td className="actions">
