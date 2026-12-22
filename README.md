@@ -1,6 +1,6 @@
 # Contact Finder
 
-A Next.js app for Vercel. Paste a LinkedIn profile URL and get emails and phone numbers. Providers are tried in order (a "waterfall"): by default Prospeo, then Hunter.io, then Icypeas (reorder them in Settings). It stops once it has what you need. Every search is saved to history in Postgres.
+A Next.js app for Vercel. Paste a LinkedIn profile URL and get emails and phone numbers. Providers are tried in order (a "waterfall"): by default Prospeo, then Hunter.io, then Icypeas, then ContactOut (reorder them in Settings). It stops once it has what you need. Every search is saved to history in Postgres.
 
 ## Deploy to Vercel
 
@@ -68,6 +68,8 @@ GET  /api/searches/:id        UI polls every 1.5s; also times out overdue callba
 | Cost | Email: 1 credit. Mobile: 10 credits. No match: free. Same person again within 90 days: free | 1 credit, only when an email is found. Skipped by default once an email is found | Profile: 1.5 credits. Email: 1 credit when found. Phone: 20 credits when found (off by default) |
 | Credits check | `GET /account-information` | `GET /v2/account` | Not available: Icypeas's only credits endpoint needs the account email, not just the key |
 | Rate limit | Per plan (HTTP 429 → automatic backoff) | 15 req/s, 500 req/min | Email search 10 req/s, result reads 30/min, profile scrape 20 req/s (HTTP 429 → automatic backoff) |
+
+**ContactOut** uses `GET https://api.contactout.com/v1/people/linkedin` with the API token in the `token` header. It requests personal and work emails, including real-time work email verification, for one LinkedIn profile. A successful email lookup costs one email credit. Phone lookup is disabled. By default, ContactOut skips a lookup when a usable email was already found. Its `GET /v1/stats` endpoint supplies the remaining email credits (prepaid or postpaid). [API documentation](https://contactout.com/api_docs/).
 
 ## Email validation
 
