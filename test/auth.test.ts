@@ -1,7 +1,7 @@
 /**
  * Accounts, admin approval and per-user data against a real Postgres. Set TEST_DATABASE_URL to run.
  */
-import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 
 const url = process.env.TEST_DATABASE_URL;
 
@@ -130,6 +130,102 @@ describe.skipIf(!url)('accounts and authorization (postgres)', async () => {
     const sql = await db();
     const [row] = await sql`SELECT secret FROM integration_keys WHERE id = ${key.id}`;
     expect(row.secret).toBeNull();
+  });
+
+  it("admins manage any user's API keys; other users can't", async () => {
+    const settingsRoute = await import('@/app/api/admin/users/[id]/settings/route');
+    const keysRoute = await import('@/app/api/admin/users/[id]/integration-keys/route');
+    const keyRoute = await import('@/app/api/admin/users/[id]/integration-keys/[keyId]/route');
+    const ownKeyRoute = await import('@/app/api/integration-keys/[id]/route');
+    const creditsRoute = await import('@/app/api/keys/[keyId]/credits/route');
+    const { providerById } = await import('@/lib/providers');
+    const ctx = <T extends object>(params: T) => ({ params: Promise.resolve(params) });
+    const send = (userId: number, method: string, body?: unknown) => req(userId, { method, body: body === undefined ? undefined : JSON.stringify(body) });
+    const bobId = { id: String(bob.id) };
+
+    // A regular user is refused everywhere, even for their own account.
+    for (const id of [String(admin.id), String(bob.id)]) {
+      expect((await settingsRoute.GET(await req(bob.id), ctx({ id }))).status).toBe(403);
+      expect((await settingsRoute.PUT(await send(bob.id, 'PUT', { providers: [] }), ctx({ id }))).status).toBe(403);
+      expect((await keysRoute.GET(await req(bob.id), ctx({ id }))).status).toBe(403);
+      expect((await keysRoute.POST(await send(bob.id, 'POST', { label: 'x' }), ctx({ id }))).status).toBe(403);
+      expect((await keyRoute.DELETE(await req(bob.id, { method: 'DELETE' }), ctx({ id, keyId: '1' }))).status).toBe(403);
+    }
+    expect((await settingsRoute.GET(await req(admin.id), ctx({ id: '9999' }))).status).toBe(404);
+
+    // Provider keys: the admin sees them masked, and adds one.
+    const adminKeysBefore = await listKeys(admin.id);
+    const res = await settingsRoute.GET(await req(admin.id), ctx(bobId));
+    const text = await res.text();
+    expect(text).not.toContain('legacy-prospeo-1');
+    const loaded = JSON.parse(text);
+    const [mine] = loaded.providers.find((p: any) => p.id === 'prospeo').keys;
+    expect(mine).toMatchObject({ label: 'Mine', preview: '••••eo-1' });
+    const put = await settingsRoute.PUT(
+      await send(admin.id, 'PUT', {
+        version: loaded.version,
+        general: { publicUrl: 'https://not-from-here.example.com' },
+        providers: [{ id: 'prospeo', enabled: true, keys: [{ id: mine.id, label: 'Mine' }, { label: 'From admin', apiKey: 'admin-added-key-1' }] }],
+      }),
+      ctx(bobId),
+    );
+    expect(put.status).toBe(200);
+    expect((await listKeys(bob.id)).map((k) => k.label)).toEqual(['Mine', 'From admin']);
+    expect(await listKeys(admin.id)).toEqual(adminKeysBefore);
+    expect((await publicSettings(admin)).general.publicUrl).toBe('https://cf.example.com'); // shared URL untouched
+
+    // Credit checks: an admin can check Bob's key, Bob can't check the admin's.
+    const credits = vi.spyOn(providerById.prospeo, 'credits').mockResolvedValue({ credits: 42 });
+    try {
+      const check = async (as: number, keyId: number) => creditsRoute.POST(await req(as, { method: 'POST' }), ctx({ keyId: String(keyId) }));
+      expect((await (await check(admin.id, mine.id)).json()).key).toMatchObject({ id: mine.id, credits: 42 });
+      expect((await check(bob.id, adminKeysBefore[0].id)).status).toBe(404);
+      expect(credits).toHaveBeenCalledTimes(1);
+    } finally {
+      credits.mockRestore();
+    }
+
+    // Integration keys: created for Bob and usable as Bob; the admin can't read them back, but can revoke them.
+    expect((await keysRoute.POST(await send(admin.id, 'POST', { label: ' ' }), ctx(bobId))).status).toBe(400);
+    const created = await keysRoute.POST(await send(admin.id, 'POST', { label: 'Set up by admin' }), ctx(bobId));
+    expect(created.status).toBe(201);
+    const { key, secret } = await created.json();
+    const bearer = () => new Request('https://app.example.com/', { headers: { authorization: `Bearer ${secret}` } });
+    expect(await requireIntegrationKey(bearer())).toEqual({ keyId: key.id, userId: bob.id });
+    expect(await (await keysRoute.GET(await req(admin.id), ctx(bobId))).text()).not.toContain(secret);
+    expect((await ownKeyRoute.GET(await req(admin.id), ctx({ id: String(key.id) }))).status).toBe(404);
+    expect(await getIntegrationKeySecret(bob.id, key.id)).toBe(secret);
+    expect((await listUsers()).find((u) => u.id === bob.id)).toMatchObject({ provider_keys: 2, integration_keys: 1 });
+
+    const wrongOwner = await keyRoute.DELETE(await req(admin.id, { method: 'DELETE' }), ctx({ id: String(admin.id), keyId: String(key.id) }));
+    expect(wrongOwner.status).toBe(404);
+    expect((await keyRoute.DELETE(await req(admin.id, { method: 'DELETE' }), ctx({ ...bobId, keyId: String(key.id) }))).status).toBe(200);
+    expect(await status(requireIntegrationKey(bearer()))).toBe(401);
+    expect((await listUsers()).find((u) => u.id === bob.id)).toMatchObject({ provider_keys: 2, integration_keys: 0 });
+  });
+
+  it('a save based on outdated settings is refused, so it cannot delete keys someone else just added', async () => {
+    const hunter = async () => (await listKeys(bob.id)).filter((k) => k.provider === 'hunter').map((k) => k.api_key);
+    const bobsPage = await publicSettings(bob);
+    const saved = await saveSettings({ id: bob.id, role: 'user' }, { version: bobsPage.version, providers: [{ id: 'hunter', keys: [{ apiKey: 'hunter-from-admin' }] }] });
+
+    expect(await status(saveSettings(bob, { version: bobsPage.version, providers: [{ id: 'hunter', keys: [] }] }))).toBe(409);
+    expect(await hunter()).toEqual(['hunter-from-admin']);
+
+    // Key health changes don't count as an edit, and the version from a save is good for the next one.
+    const { recordKeyCredits } = await import('@/lib/keys');
+    await recordKeyCredits(saved.providers.find((p) => p.id === 'hunter')!.keys[0].id, 5);
+    expect((await publicSettings(bob)).version).toBe(saved.version);
+    expect(await status(saveSettings(bob, { version: saved.version, providers: [{ id: 'hunter', keys: [] }] }))).toBe(200);
+    expect(await hunter()).toEqual([]);
+
+    // Of two simultaneous saves based on the same version, one wins.
+    const { version } = await publicSettings(bob);
+    const results = await Promise.all(
+      ['race-key-0001', 'race-key-0002'].map((apiKey) => status(saveSettings(bob, { version, providers: [{ id: 'hunter', keys: [{ apiKey }] }] }))),
+    );
+    expect(results.sort()).toEqual([200, 409]);
+    expect(await hunter()).toHaveLength(1);
   });
 
   it('integration keys stop working when the owner is disabled; deleting a user removes their data', async () => {

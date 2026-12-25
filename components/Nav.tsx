@@ -19,7 +19,7 @@ export default function Nav({ user }: { user: { name: string; email: string; isA
       <Link href="/" className="brand">Contact Finder</Link>
       <nav className="tabs">
         {links.map((l) => (
-          <Link key={l.href} href={l.href} className={`tab ${path === l.href ? 'active' : ''}`}>
+          <Link key={l.href} href={l.href} className={`tab ${path === l.href || (l.href !== '/' && path.startsWith(`${l.href}/`)) ? 'active' : ''}`}>
             {l.label}
           </Link>
         ))}

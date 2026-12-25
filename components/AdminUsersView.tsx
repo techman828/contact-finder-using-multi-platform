@@ -1,7 +1,9 @@
 'use client';
 
+import Link from 'next/link';
 import { useEffect, useState } from 'react';
 import type { User } from '@/lib/auth';
+import type { UserListItem } from '@/lib/users';
 import { api } from './client';
 
 const STATUS_LABEL: Record<User['status'], string> = { pending: 'Waiting for approval', approved: 'Authorized', disabled: 'Disabled' };
@@ -10,12 +12,12 @@ const STATUS_CHIP: Record<User['status'], string> = { pending: 'warn', approved:
 const fmt = (d: string | null) => (d ? new Date(d).toLocaleDateString() : '—');
 
 export default function AdminUsersView({ currentUserId }: { currentUserId: number }) {
-  const [users, setUsers] = useState<User[] | null>(null);
+  const [users, setUsers] = useState<UserListItem[] | null>(null);
   const [busyId, setBusyId] = useState<number | null>(null);
   const [error, setError] = useState('');
 
   useEffect(() => {
-    api<User[]>('/api/admin/users').then(setUsers, (e) => setError(e.message));
+    api<UserListItem[]>('/api/admin/users').then(setUsers, (e) => setError(e.message));
   }, []);
 
   async function run(id: number, action: () => Promise<void>) {
@@ -33,7 +35,7 @@ export default function AdminUsersView({ currentUserId }: { currentUserId: numbe
   const update = (u: User, body: Partial<Pick<User, 'status' | 'role'>>) =>
     run(u.id, async () => {
       const next = await api<User>(`/api/admin/users/${u.id}`, { method: 'PATCH', body });
-      setUsers((list) => list?.map((x) => (x.id === next.id ? next : x)) ?? null);
+      setUsers((list) => list?.map((x) => (x.id === next.id ? { ...x, ...next } : x)) ?? null);
     });
 
   const remove = (u: User) => {
@@ -50,8 +52,8 @@ export default function AdminUsersView({ currentUserId }: { currentUserId: numbe
     <>
       <h1>Users</h1>
       <p className="muted">
-        People who register can't use Contact Finder until you authorize them. Each user adds their own provider API keys in
-        Settings, and only sees their own searches.
+        People who register can't use Contact Finder until you authorize them. Users add their own provider API keys in
+        Settings, and you can manage the keys of every user from here. Each user only sees their own searches.
       </p>
       {error && <p className="error" role="alert">{error}</p>}
       {pending > 0 && <p className="hint">{pending === 1 ? '1 account is' : `${pending} accounts are`} waiting for approval.</p>}
@@ -66,6 +68,7 @@ export default function AdminUsersView({ currentUserId }: { currentUserId: numbe
                 <th>User</th>
                 <th>Status</th>
                 <th>Role</th>
+                <th>API keys</th>
                 <th>Registered</th>
                 <th>Last sign-in</th>
                 <th aria-label="Actions" />
@@ -83,6 +86,11 @@ export default function AdminUsersView({ currentUserId }: { currentUserId: numbe
                     </td>
                     <td><span className={`chip ${STATUS_CHIP[u.status]}`}>{STATUS_LABEL[u.status]}</span></td>
                     <td>{u.role === 'admin' ? 'Admin' : 'User'}</td>
+                    <td>
+                      <div className="slug">{u.provider_keys} provider</div>
+                      <div className="slug">{u.integration_keys} integration</div>
+                      <Link href={self ? '/settings' : `/admin/users/${u.id}`} aria-label={`Manage API keys of ${u.name}`}>Manage keys</Link>
+                    </td>
                     <td className="date">{fmt(u.created_at)}</td>
                     <td className="date">{fmt(u.last_login_at)}</td>
                     <td>

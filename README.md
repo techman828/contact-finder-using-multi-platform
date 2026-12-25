@@ -18,9 +18,11 @@ Everyone needs an account, and an administrator has to authorize it before it ca
 
 - **Register** at `/register` with name, email and password. New accounts are *waiting for approval*: they can sign in but only see a "waiting for approval" page.
 - **Admin.** If `ADMIN_EMAIL` is set, the account registered with that email becomes the admin and is authorized automatically. Otherwise the **first account registered** becomes the admin. That first admin also takes over everything saved before accounts existed (API keys, settings, search history, integration keys), so upgrading an existing deployment loses nothing.
-- **Users page** (`/admin`, admins only): **Authorize** or **Reject** new accounts, **Disable** an authorized user (they're signed out at once, and their integration keys stop working), **Make admin** / **Remove admin**, or **Delete** an account with all its data. An admin can't disable, demote or delete themselves, so there is always at least one admin.
+- **Users page** (`/admin`, admins only): **Authorize** or **Reject** new accounts, **Disable** an authorized user (they're signed out at once, and their integration keys stop working), **Make admin** / **Remove admin**, or **Delete** an account with all its data. **Manage keys** opens a user's API keys (below). An admin can't disable, demote or delete themselves, so there is always at least one admin.
 - **Each user brings their own API keys.** Provider keys, provider order/options, the stop rule, search history and integration keys all belong to one user. Searches only ever use the keys of the user who started them, and users can't see each other's keys or searches. The *Public app URL* (for provider callbacks) is shared and only admins can change it.
-- **Security.** Passwords are hashed with scrypt. Sessions are random tokens in an `HttpOnly`, `SameSite=Lax` cookie (30 days), and only their SHA-256 is stored. State-changing requests from another origin are rejected. Saved provider keys are never sent back to the browser; only the last 4 characters are shown. Integration keys are stored in full so their owner can view them again; they are only sent for one key at a time on request, never in lists. There is no login rate limiting yet, so use strong passwords.
+- **Admins can manage every user's API keys.** *Users → Manage keys* (`/admin/users/<id>`) lets an admin add, rename, reorder, enable, disable, remove and credit-check a user's provider keys, change their provider settings and stop rule, and create or revoke their integration keys. Provider keys stay masked. The admin sees the full value of an integration key only when creating it. Searches stay private.
+- **Two people editing the same settings.** Settings saves carry a version. If the user and an admin (or two tabs) edit at the same time, the later save is refused with *Reload settings* instead of overwriting the other's changes.
+- **Security.** Passwords are hashed with scrypt. Sessions are random tokens in an `HttpOnly`, `SameSite=Lax` cookie (30 days), and only their SHA-256 is stored. State-changing requests from another origin are rejected. Saved provider keys are never sent back to the browser; only the last 4 characters are shown. Integration keys are stored in full so their owner can view them again; they are only sent for one key at a time on request, never in lists, and never to an admin except when that admin creates the key. There is no login rate limiting yet, so use strong passwords.
 
 Provider webhooks (`/api/callbacks/...`) don't need a session; each step has its own unguessable callback token.
 
@@ -119,7 +121,7 @@ lib/settings.ts          provider order / options (stored in Postgres)
 lib/keys.ts              API keys per provider: ordering, failover, health (credits / last error)
 lib/searches.ts          history queries (per user)
 lib/auth.ts              accounts, passwords, sessions, request guards (requireUser / requireAdmin)
-lib/users.ts             admin user management
+lib/users.ts             admin user management (their keys: app/api/admin/users/[id]/)
 lib/db.ts                Postgres client + auto-created schema
 test/                    unit tests + engine tests against real Postgres
 ```

@@ -5,7 +5,8 @@
  *
  * Requests are matched by the key's SHA-256. The full key is also kept so its owner can view it
  * again on the API Keys page; it is never included in a list, only returned for one key on request,
- * and it is erased when the key is revoked.
+ * and it is erased when the key is revoked. Admins can list, create and revoke any user's keys, but
+ * only see the full key of one they create, once.
  */
 import { createHash, randomBytes } from 'node:crypto';
 import { db } from './db';
@@ -46,6 +47,13 @@ export async function listIntegrationKeys(userId: number) {
   const sql = await db();
   return sql<IntegrationKey[]>`
     SELECT ${sql.unsafe(COLUMNS)} FROM integration_keys WHERE user_id = ${userId} ORDER BY id DESC`;
+}
+
+/** Validate the label of a new key (from a request body). */
+export function integrationKeyLabel(value: unknown): string {
+  const label = typeof value === 'string' ? value.trim() : '';
+  if (!label || label.length > 80) fail('Enter a label of 1–80 characters.', 400);
+  return label;
 }
 
 export async function createIntegrationKey(userId: number, label: string) {

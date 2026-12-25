@@ -267,6 +267,7 @@ table.history { width: 100%; border-collapse: collapse; }
 }
 
 /* ---------- accounts ---------- */
+.section-title { font-size: 18px; margin: 28px 0 8px; }
 .account { margin-left: auto; display: flex; align-items: center; gap: 8px; min-width: 0; }
 .account-name { color: var(--muted); font-size: 13px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 160px; }
 .auth-page { max-width: 420px; padding-top: 10vh; }

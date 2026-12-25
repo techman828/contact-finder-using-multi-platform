@@ -1,12 +1,37 @@
-/** Admin-side user management: approve, disable, change role, delete. */
+/** Admin-side user management: approve, disable, change role, delete, and look up whose API keys to manage. */
 import { AuthError, USER_COLS, type Role, type User, type UserStatus } from './auth';
 import { db } from './db';
 
-export async function listUsers(): Promise<User[]> {
+export interface UserListItem extends User {
+  /** Saved provider and validator API keys. */
+  provider_keys: number;
+  /** Integration keys that haven't been revoked. */
+  integration_keys: number;
+}
+
+export async function listUsers(): Promise<UserListItem[]> {
   const sql = await db();
   return (await sql`
-    SELECT ${sql.unsafe(USER_COLS)} FROM users
-    ORDER BY CASE status WHEN 'pending' THEN 0 WHEN 'approved' THEN 1 ELSE 2 END, id`) as unknown as User[];
+    SELECT ${sql.unsafe(USER_COLS)},
+      (SELECT count(*)::int FROM api_keys k WHERE k.user_id = users.id) AS provider_keys,
+      (SELECT count(*)::int FROM integration_keys i WHERE i.user_id = users.id AND i.revoked_at IS NULL) AS integration_keys
+    FROM users
+    ORDER BY CASE status WHEN 'pending' THEN 0 WHEN 'approved' THEN 1 ELSE 2 END, id`) as unknown as UserListItem[];
+}
+
+export async function getUser(id: number): Promise<User> {
+  const sql = await db();
+  const [user] = await sql`SELECT ${sql.unsafe(USER_COLS)} FROM users WHERE id = ${id}`;
+  if (!user) throw new AuthError('User not found.', 404);
+  return user as unknown as User;
+}
+
+/**
+ * The user as the owner of settings an admin edits on their behalf. Always role 'user', so the app-wide
+ * public URL can only be changed from the admin's own Settings page.
+ */
+export async function managedOwner(id: number): Promise<{ id: number; role: Role }> {
+  return { id: (await getUser(id)).id, role: 'user' };
 }
 
 export interface UserUpdate {

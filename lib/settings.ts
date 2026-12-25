@@ -1,3 +1,5 @@
+import { createHash } from 'node:crypto';
+import type { Sql } from 'postgres';
 import { db } from './db';
 import { type KeyInput, type KeyRow, listKeys, syncProviderKeys, toPublicKey } from './keys';
 import { providerById, providers } from './providers';
@@ -141,8 +143,17 @@ function toPublic(kind: Kind, saved: SavedProvider[], keys: KeyRow[]): PublicPro
   });
 }
 
+/** Fingerprint of what a settings save overwrites. Leaves out key health (credits, errors), which changes on its own. */
+async function settingsVersion(sql: Pick<Sql, 'unsafe'>, userId: number): Promise<string> {
+  const saved = await sql.unsafe('SELECT key, value FROM user_settings WHERE user_id = $1 ORDER BY key', [userId]);
+  const keys = await sql.unsafe('SELECT id, label, enabled, position FROM api_keys WHERE user_id = $1 ORDER BY id', [userId]);
+  return createHash('sha256').update(JSON.stringify([[...saved], [...keys]])).digest('hex');
+}
+
 /** A user's settings, safe to send to the browser (API keys masked). */
-export async function publicSettings(user: SettingsOwner): Promise<PublicSettings> {
+export async function publicSettings(user: SettingsOwner, knownVersion?: string): Promise<PublicSettings> {
+  // Read before the data: if a save lands in between, the version is the stale part and the next save is refused.
+  const version = knownVersion ?? (await settingsVersion(await db(), user.id));
   const [general, saved, savedValidators, keys] = await Promise.all([
     getGeneralSettings(user.id),
     getUserSetting<SavedProvider[]>(user.id, 'providers', []),
@@ -150,6 +161,7 @@ export async function publicSettings(user: SettingsOwner): Promise<PublicSetting
     listKeys(user.id),
   ]);
   return {
+    version,
     general,
     canEditPublicUrl: user.role === 'admin',
     stopRules: STOP_RULES,
@@ -162,6 +174,8 @@ export async function publicSettings(user: SettingsOwner): Promise<PublicSetting
 type ServiceInput = { id: string; enabled?: boolean; options?: Options; keys?: KeyInput[] };
 
 export interface SettingsInput {
+  /** The version the edits are based on. If given and out of date, the save is refused (409). */
+  version?: string;
   general?: Partial<General>;
   /** Array order = waterfall order. `keys` (if present) replaces the provider's key list, in order. */
   providers?: ServiceInput[];
@@ -177,7 +191,14 @@ export async function saveSettings(user: SettingsOwner, input: SettingsInput): P
   };
   const sql = await db();
 
-  await sql.begin(async (tx) => {
+  const version = await sql.begin(async (tx) => {
+    // The user and an admin may edit the same settings. A save replaces whole key lists, so one based on
+    // outdated data would delete keys the other just added.
+    await tx`SELECT 1 FROM users WHERE id = ${user.id} FOR NO KEY UPDATE`;
+    if (input.version !== undefined && input.version !== (await settingsVersion(tx, user.id))) {
+      throw Object.assign(new Error('These settings were changed somewhere else. Reload them to continue.'), { status: 409 });
+    }
+
     if (input.general) {
       const g = input.general;
       const stopWhen = (g.stopWhen && g.stopWhen in STOP_RULES ? g.stopWhen : prevGeneral.stopWhen) as StopRule;
@@ -220,6 +241,7 @@ export async function saveSettings(user: SettingsOwner, input: SettingsInput): P
         if (Array.isArray(x.keys)) await syncProviderKeys(tx, user.id, x.id, byId[x.id].name, x.keys);
       }
     }
+    return settingsVersion(tx, user.id);
   });
-  return publicSettings(user);
+  return publicSettings(user, version);
 }

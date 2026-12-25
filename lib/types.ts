@@ -205,6 +205,8 @@ export interface PublicProvider {
 }
 
 export interface PublicSettings {
+  /** Changes whenever the user's saved settings or key list change. Sent back with a save to detect conflicting edits. */
+  version: string;
   general: { stopWhen: StopRule; publicUrl: string };
   /** Only admins can change the app-wide public URL. */
   canEditPublicUrl: boolean;

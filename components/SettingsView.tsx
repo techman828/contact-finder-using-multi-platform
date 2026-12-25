@@ -11,7 +11,8 @@ type Draft = Omit<PublicProvider, 'keys'> & { keys: DraftKey[] };
 /** How long to wait after the last keystroke before saving a text field. */
 const TYPING_DELAY = 800;
 
-type SaveStatus = 'idle' | 'pending' | 'saving' | 'saved' | 'error';
+/** 'conflict': someone else saved these settings since they were loaded, so ours can't be saved. */
+type SaveStatus = 'idle' | 'pending' | 'saving' | 'saved' | 'error' | 'conflict';
 
 type Kind = 'providers' | 'validators';
 
@@ -84,7 +85,8 @@ function OptionField({ def, value, onChange }: { def: OptionDef; value: Options[
   );
 }
 
-export default function SettingsView() {
+/** `endpoint`: whose settings to edit. Defaults to the signed-in user's; admins can pass another user's. */
+export default function SettingsView({ endpoint = '/api/settings' }: { endpoint?: string }) {
   const [data, setData] = useState<PublicSettings | null>(null);
   const [drafts, setDrafts] = useState<Draft[]>([]);
   const [validators, setValidators] = useState<Draft[]>([]);
@@ -96,6 +98,8 @@ export default function SettingsView() {
   // Auto-save bookkeeping. `rev` bumps on every user edit; `savedRev` is the last rev the server accepted.
   const [rev, setRev] = useState(0);
   const savedRev = useRef(0);
+  /** Version of the settings our edits are based on. */
+  const version = useRef<string>(undefined);
   const nextDelay = useRef(0);
   const inFlight = useRef(false);
   const timer = useRef<ReturnType<typeof setTimeout>>(undefined);
@@ -103,17 +107,27 @@ export default function SettingsView() {
   const latest = useRef<Snapshot>({ drafts, validators, stopWhen, publicUrl, rev });
   latest.current = { drafts, validators, stopWhen, publicUrl, rev };
 
-  useEffect(() => {
-    api<PublicSettings>('/api/settings')
-      .then((s) => {
-        setData(s);
-        setDrafts(s.providers.map(toDraft));
-        setValidators(s.validators.map(toDraft));
-        setStopWhen(s.general.stopWhen);
-        setPublicUrl(s.general.publicUrl || '');
-      })
-      .catch((e) => setError(e.message));
-  }, []);
+  /** Load what the server has, replacing any unsaved edits. */
+  const load = useCallback(async () => {
+    try {
+      const s = await api<PublicSettings>(endpoint);
+      clearTimeout(timer.current);
+      timerPending.current = false;
+      savedRev.current = latest.current.rev;
+      version.current = s.version;
+      setData(s);
+      setDrafts(s.providers.map(toDraft));
+      setValidators(s.validators.map(toDraft));
+      setStopWhen(s.general.stopWhen);
+      setPublicUrl(s.general.publicUrl || '');
+      setStatus('idle');
+      setError(null);
+    } catch (e: any) {
+      setError(e.message);
+    }
+  }, [endpoint]);
+
+  useEffect(() => void load(), [load]);
 
   /** Save the latest state if it differs from what the server has. Saves never overlap. */
   const flush = useCallback(async () => {
@@ -125,29 +139,31 @@ export default function SettingsView() {
 
     inFlight.current = true;
     setStatus('saving');
-    let ok = false;
+    let result: SaveStatus = 'error';
     try {
-      const s = await api<PublicSettings>('/api/settings', { method: 'PUT', body: toBody(snap) });
-      ok = true;
+      const s = await api<PublicSettings>(endpoint, { method: 'PUT', body: { ...toBody(snap), version: version.current } });
+      result = 'saved';
       savedRev.current = snap.rev;
+      version.current = s.version;
       setData(s);
       setDrafts((cur) => mergeSaved(cur, snap.drafts, s.providers));
       setValidators((cur) => mergeSaved(cur, snap.validators, s.validators));
       setError(null);
     } catch (e: any) {
+      if (e.status === 409) result = 'conflict';
       setError(e.message);
     } finally {
       inFlight.current = false;
     }
 
-    if (latest.current.rev !== snap.rev) {
+    if (latest.current.rev !== snap.rev && result !== 'conflict') {
       // More edits arrived during the save: save them now unless a typing debounce is still running.
       setStatus('pending');
       if (!timerPending.current) void flush();
     } else {
-      setStatus(ok ? 'saved' : 'error');
+      setStatus(result);
     }
-  }, []);
+  }, [endpoint]);
 
   // Schedule a save after each edit (immediately for clicks, debounced for typing).
   useEffect(() => {
@@ -299,7 +315,7 @@ export default function SettingsView() {
       {validators.map((d, i) => serviceCard('validators', d, i, validators.length))}
 
       {error && <p className="error">Couldn't save: {error}</p>}
-      <div className={`autosave ${status}`} role="status" aria-live="polite">
+      <div className={`autosave ${status === 'conflict' ? 'error' : status}`} role="status" aria-live="polite">
         {status === 'pending' || status === 'saving' ? (
           'Saving…'
         ) : status === 'saved' ? (
@@ -308,6 +324,11 @@ export default function SettingsView() {
           <>
             Not saved{' '}
             <button className="btn small" onClick={() => void flush()}>Retry</button>
+          </>
+        ) : status === 'conflict' ? (
+          <>
+            Not saved: changed somewhere else{' '}
+            <button className="btn small" onClick={() => void load()}>Reload settings</button>
           </>
         ) : (
           'Changes save automatically'
