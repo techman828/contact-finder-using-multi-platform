@@ -191,6 +191,7 @@ describe('contactout', () => {
     [401, 'Bad credentials', 'INVALID_API_KEY'],
     [403, 'Out of credits', 'NO_CREDITS'],
     [403, 'No access to endpoint', 'ACCOUNT_DISABLED'],
+    [403, 'Request blocked', 'ACCOUNT_DISABLED'],
     [429, 'Rate limit reached', 'RATE_LIMITED'],
   ])('maps HTTP %s (%s) to %s', async (status, message, code) => {
     mockFetch(() => json(status, { status_code: status, message }));

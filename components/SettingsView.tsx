@@ -206,6 +206,16 @@ export default function SettingsView({ endpoint = '/api/settings' }: { endpoint?
     if (!opts.silent) touch(opts.typing);
   };
 
+  const updateKeys = (kind: Kind, id: string, keys: DraftKey[] | ((current: DraftKey[]) => DraftKey[]), opts: KeyChangeOpts = {}) => {
+    setList(kind)((ds) => ds.map((d) => (d.id === id ? { ...d, keys: typeof keys === 'function' ? keys(d.keys) : keys } : d)));
+    if (!opts.silent) touch(opts.typing);
+  };
+
+  /** Pick up a key the server disabled. With unsaved edits, their save reports the conflict instead of losing them here. */
+  const reloadIfSaved = () => {
+    if (latest.current.rev === savedRev.current && !inFlight.current) void load();
+  };
+
   const move = (kind: Kind, i: number, dir: -1 | 1) => {
     setList(kind)((ds) => {
       const next = [...ds];
@@ -243,7 +253,8 @@ export default function SettingsView({ endpoint = '/api/settings' }: { endpoint?
         keyHelp={d.keyHelp}
         canCheckCredits={d.canCheckCredits}
         keys={d.keys}
-        onChange={(keys, opts) => update(kind, d.id, { keys }, opts)}
+        onChange={(keys, opts) => updateKeys(kind, d.id, keys, opts)}
+        onServerDisabled={reloadIfSaved}
       />
 
       {d.optionDefs.map((def) => (

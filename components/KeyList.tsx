@@ -110,20 +110,24 @@ export default function KeyList({
   canCheckCredits,
   keys,
   onChange,
+  onServerDisabled,
 }: {
   providerId: string;
   providerName: string;
   keyHelp: string;
   canCheckCredits: boolean;
   keys: DraftKey[];
-  onChange: (keys: DraftKey[], opts?: KeyChangeOpts) => void;
+  /** Pass a function to change the current keys rather than the ones last rendered (needed after an await). */
+  onChange: (keys: DraftKey[] | ((current: DraftKey[]) => DraftKey[]), opts?: KeyChangeOpts) => void;
+  /** A credit check made the server disable a saved key, so the loaded settings are out of date. */
+  onServerDisabled: () => void;
 }) {
   const [newKey, setNewKey] = useState('');
   const [newLabel, setNewLabel] = useState('');
   const [addError, setAddError] = useState<string | null>(null);
 
   const patch = (uid: string, p: Partial<DraftKey>, opts?: KeyChangeOpts) =>
-    onChange(keys.map((k) => (k.uid === uid ? { ...k, ...p } : k)), opts);
+    onChange((cur) => cur.map((k) => (k.uid === uid ? { ...k, ...p } : k)), opts);
 
   const move = (i: number, dir: -1 | 1) => {
     const next = [...keys];
@@ -154,21 +158,32 @@ export default function KeyList({
     setAddError(null);
   }
 
-  async function check(k: DraftKey) {
+  /** Returns true if the check made the server disable the key. */
+  async function check(k: DraftKey): Promise<boolean> {
     patch(k.uid, { check: { ok: true, text: 'Checking…' } }, { silent: true });
     try {
       const r = k.id
         ? await api<{ credits: number | null; plan?: string; resetsAt?: string | null; key: PublicKey }>(`/api/keys/${k.id}/credits`, { method: 'POST' })
         : await api<{ credits: number | null; plan?: string; resetsAt?: string | null }>(`/api/providers/${providerId}/credits`, { method: 'POST', body: { apiKey: k.apiKey } });
-      const fresh = 'key' in r && r.key ? keyStatusFields(r.key as PublicKey) : {};
+      const saved = 'key' in r ? (r.key as PublicKey) : null;
+      const disabled = Boolean(saved && k.enabled && !saved.enabled);
+      const fresh = saved ? { ...keyStatusFields(saved), ...(disabled ? { enabled: false } : {}) } : {};
       const reset = r.resetsAt ? ` · resets ${resetDay(r.resetsAt)}` : ' · no reset date';
       patch(k.uid, { ...fresh, check: { ok: true, text: `✓ ${r.credits ?? '?'} credits${r.plan ? ` (${r.plan})` : ''}${reset}` } }, { silent: true });
+      return disabled;
     } catch (e: any) {
-      patch(k.uid, { check: { ok: false, text: `✕ ${e.message}` } }, { silent: true });
+      const disabled = Boolean(k.enabled && e.data?.key?.enabled === false);
+      patch(k.uid, { ...(disabled ? { enabled: false } : {}), check: { ok: false, text: `✕ ${e.message}` } }, { silent: true });
+      return disabled;
     }
   }
 
-  const checkAll = () => keys.filter((k) => k.enabled).forEach(check);
+  async function checkKeys(list: DraftKey[]) {
+    const disabled = await Promise.all(list.map(check));
+    if (disabled.some(Boolean)) onServerDisabled();
+  }
+
+  const checkAll = () => checkKeys(keys.filter((k) => k.enabled));
   const active = keys.filter((k) => k.enabled).length;
 
   return (
@@ -203,7 +218,7 @@ export default function KeyList({
               <code className="key-preview">{k.id ? k.preview : maskRaw(k.apiKey || '')}</code>
               <span className="key-status"><KeyStatus k={k} canCheckCredits={canCheckCredits} /></span>
               <span className="key-actions">
-                {canCheckCredits && <button className="btn small" onClick={() => check(k)}>Check</button>}
+                {canCheckCredits && <button className="btn small" onClick={() => checkKeys([k])}>Check</button>}
                 <label className="switch" title={k.enabled ? 'Enabled' : 'Disabled'}>
                   <input type="checkbox" checked={k.enabled} onChange={(e) => patch(k.uid, { enabled: e.target.checked })} />
                   <span />

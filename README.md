@@ -71,7 +71,7 @@ GET  /api/searches/:id        UI polls every 1.5s; also times out overdue callba
 | Credits check | `GET /account-information` | `GET /v2/account` | Not available: Icypeas's only credits endpoint needs the account email, not just the key |
 | Rate limit | Per plan (HTTP 429 → automatic backoff) | 15 req/s, 500 req/min | Email search 10 req/s, result reads 30/min, profile scrape 20 req/s (HTTP 429 → automatic backoff) |
 
-**ContactOut** uses `GET https://api.contactout.com/v1/people/linkedin` with the API token in the `token` header. It requests personal and work emails, including real-time work email verification, for one LinkedIn profile. A successful email lookup costs one email credit. Phone lookup is disabled. By default, ContactOut skips a lookup when a usable email was already found. Its `GET /v1/stats` endpoint supplies the remaining email credits (prepaid or postpaid). [API documentation](https://contactout.com/api_docs/).
+**ContactOut** uses `GET https://api.contactout.com/v1/people/linkedin` with the API token in the `token` header. It requests personal and work emails, including real-time work email verification, for one LinkedIn profile. A successful email lookup costs one email credit. Phone lookup is disabled. By default, ContactOut skips a lookup when a usable email was already found. Its `GET /v1/stats` endpoint supplies the remaining email credits (prepaid or postpaid). A ContactOut key is disabled automatically when a credit check reports exactly 0 or 100 credits, or a search fails because it is out of credits. It stays disabled until you turn it back on in Settings, and the next check disables it again if the balance is still 0 or 100. [API documentation](https://contactout.com/api_docs/).
 
 ## Email validation
 

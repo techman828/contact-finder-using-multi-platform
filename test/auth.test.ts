@@ -228,6 +228,31 @@ describe.skipIf(!url)('accounts and authorization (postgres)', async () => {
     expect(await hunter()).toHaveLength(1);
   });
 
+  it('disables ContactOut keys with exactly 0 or 100 credits, and only those', async () => {
+    const { recordKeyCredits, recordKeyError } = await import('@/lib/keys');
+    const sql = await db();
+    const enabledAfter = async (provider: string, record: (id: number) => Promise<unknown>, enabled = true) => {
+      const [k] = await sql`
+        INSERT INTO api_keys (user_id, provider, label, api_key, enabled) VALUES (${bob.id}, ${provider}, 'T', 'auto-disable-test', ${enabled}) RETURNING id`;
+      await record(k.id);
+      const after = (await getKey(k.id))!.enabled;
+      await sql`DELETE FROM api_keys WHERE id = ${k.id}`;
+      return after;
+    };
+    const credits = (n: number | null) => (id: number) => recordKeyCredits(id, n);
+
+    expect(await enabledAfter('contactout', credits(0))).toBe(false);
+    expect(await enabledAfter('contactout', credits(100))).toBe(false);
+    expect(await enabledAfter('contactout', (id) => recordKeyError(id, 'NO_CREDITS'))).toBe(false);
+
+    for (const n of [1, 99, 101, null]) expect(await enabledAfter('contactout', credits(n))).toBe(true);
+    expect(await enabledAfter('contactout', (id) => recordKeyError(id, 'RATE_LIMITED'))).toBe(true);
+    expect(await enabledAfter('contactout', credits(500), false)).toBe(false); // never switched back on
+    expect(await enabledAfter('hunter', credits(0))).toBe(true);
+    expect(await enabledAfter('hunter', credits(100))).toBe(true);
+    expect(await enabledAfter('hunter', (id) => recordKeyError(id, 'NO_CREDITS'))).toBe(true);
+  });
+
   it('integration keys stop working when the owner is disabled; deleting a user removes their data', async () => {
     const { secret } = await createIntegrationKey(bob.id, 'CRM');
     const bearer = new Request('https://app.example.com/', { headers: { authorization: `Bearer ${secret}` } });

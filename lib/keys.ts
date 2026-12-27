@@ -98,18 +98,24 @@ export async function recordKeyError(id: number, code: string) {
   await sql`
     UPDATE api_keys SET
       last_used_at = now(), last_error_code = ${code}, last_error_at = now(),
-      credits = CASE WHEN ${code}::text = 'NO_CREDITS' THEN 0 ELSE credits END
+      credits = CASE WHEN ${code}::text = 'NO_CREDITS' THEN 0 ELSE credits END,
+      -- ContactOut: 0 credits disables the key (see recordKeyCredits)
+      enabled = enabled AND NOT (provider = 'contactout' AND ${code}::text = 'NO_CREDITS')
     WHERE id = ${id}`;
 }
 
-/** Result of a credit check. A reset date the provider didn't give keeps the one last known, unless it has passed. */
+/**
+ * Result of a credit check. A reset date the provider didn't give keeps the one last known, unless it has passed.
+ * A ContactOut key with exactly 0 or 100 credits is disabled. It stays off until someone enables it again.
+ */
 export async function recordKeyCredits(id: number, credits: number | null, resetsAt?: string | null) {
   const sql = await db();
   const reset = resetsAt ?? null;
   await sql`
     UPDATE api_keys SET credits = ${credits}, credits_checked_at = now(), last_error_code = NULL, last_error_at = NULL,
       credits_reset_at = CASE WHEN ${reset}::timestamptz IS NOT NULL THEN ${reset}::timestamptz
-                              WHEN credits_reset_at > now() THEN credits_reset_at END
+                              WHEN credits_reset_at > now() THEN credits_reset_at END,
+      enabled = enabled AND NOT (provider = 'contactout' AND COALESCE(${credits}::int IN (0, 100), false))
     WHERE id = ${id}`;
 }
 

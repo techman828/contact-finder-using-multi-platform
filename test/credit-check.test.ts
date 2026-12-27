@@ -68,9 +68,9 @@ describe('checkAllKeyCredits', () => {
     const updates = sql.mock.calls.slice(1).map((c) => ({ text: c[0].join('?'), values: c.slice(1) }));
     expect(updates).toHaveLength(2);
     const credits = updates.find((u) => u.text.includes('credits_checked_at = now()'))!;
-    expect(credits.values).toEqual([42, '2027-01-01T00:00:00.000Z', '2027-01-01T00:00:00.000Z', 1]);
+    expect(credits.values).toEqual([42, '2027-01-01T00:00:00.000Z', '2027-01-01T00:00:00.000Z', 42, 1]);
     const error = updates.find((u) => u.text.includes('last_error_code = ?'))!;
-    expect(error.values).toEqual(['NO_CREDITS', 'NO_CREDITS', 2]);
+    expect(error.values).toEqual(['NO_CREDITS', 'NO_CREDITS', 'NO_CREDITS', 2]);
   });
 
   it('leaves keys for the next run once the time budget is spent', async () => {

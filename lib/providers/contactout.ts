@@ -8,7 +8,8 @@ function apiError(status: number, body: any) {
   let code = 'PROVIDER_ERROR';
   if (status === 400 || status === 422) code = 'INVALID_REQUEST';
   else if (status === 401) code = 'INVALID_API_KEY';
-  else if (status === 403) code = /no access|forbidden|permission/i.test(detail) ? 'ACCOUNT_DISABLED' : 'NO_CREDITS';
+  // NO_CREDITS disables the key, so only report it when ContactOut says so (not for any other 403).
+  else if (status === 403) code = /credit|quota/i.test(detail) && !/no access|forbidden|permission/i.test(detail) ? 'NO_CREDITS' : 'ACCOUNT_DISABLED';
   else if (status === 429) code = 'RATE_LIMITED';
   return new ProviderError(code, `ContactOut: ${detail}`, { status, body });
 }
