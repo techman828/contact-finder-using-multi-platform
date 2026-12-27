@@ -59,7 +59,7 @@ h2 { font-size: 15px; margin: 0 0 8px; }
 .topbar {
   position: sticky; top: 0; z-index: 5;
   display: flex; align-items: center; gap: 24px;
-  padding: 0 max(16px, calc((100vw - 960px) / 2));
+  padding: 0 5%; /* lines up with main (90% wide) */
   height: 56px;
   background: var(--surface);
   border-bottom: 1px solid var(--border);
@@ -73,7 +73,7 @@ h2 { font-size: 15px; margin: 0 0 8px; }
 .tab:hover { color: var(--text); background: var(--chip); }
 .tab.active { color: var(--primary); background: var(--chip); }
 
-main { max-width: 960px; margin: 0 auto; padding: 24px 16px 64px; }
+main { width: 90%; margin: 0 auto; padding: 24px 0 64px; }
 
 /* ---------- buttons & inputs ---------- */
 .btn {
@@ -270,7 +270,7 @@ table.history { width: 100%; border-collapse: collapse; }
 .section-title { font-size: 18px; margin: 28px 0 8px; }
 .account { margin-left: auto; display: flex; align-items: center; gap: 8px; min-width: 0; }
 .account-name { color: var(--muted); font-size: 13px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 160px; }
-.auth-page { max-width: 420px; padding-top: 10vh; }
+.auth-page { max-width: 388px; padding-top: 10vh; }
 .auth-card h1 { font-size: 20px; margin: 0 0 6px; }
 .auth-card .error { margin: 12px 0 0; }
 .auth-card input { width: 100%; }
