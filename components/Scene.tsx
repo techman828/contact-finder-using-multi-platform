@@ -3,7 +3,7 @@
  * Purely decorative. All colours come from the --scene-* variables in globals.css.
  */
 const VIEW = {
-  hero: '0 0 1440 440',
+  hero: '0 100 1440 300',
   band: '780 90 640 290',
   full: '620 0 820 440',
 };
@@ -35,7 +35,7 @@ export default function Scene({ variant = 'hero' }: { variant?: keyof typeof VIE
     <svg
       className={`scene scene-${variant}`}
       viewBox={VIEW[variant]}
-      preserveAspectRatio={variant === 'band' ? 'xMidYMin slice' : 'xMidYMax slice'}
+      preserveAspectRatio={variant === 'full' ? 'xMidYMax slice' : 'xMidYMin slice'}
       aria-hidden="true"
       focusable="false"
     >

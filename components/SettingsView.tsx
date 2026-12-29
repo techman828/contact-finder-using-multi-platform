@@ -336,7 +336,7 @@ export default function SettingsView({ endpoint = '/api/settings' }: { endpoint?
       </div>
 
       <h2 className="section-title">Contact providers</h2>
-      <p className="muted section-intro">Asked from top to bottom until contacts are found. Open one to add an API key.</p>
+      <p className="muted">Asked from top to bottom until contacts are found. Open one to add an API key.</p>
       <ol className="service-list">{drafts.map((d, i) => serviceCard('providers', d, i, drafts.length))}</ol>
       <details className="help section-help">
         <summary>How providers and keys are used</summary>
@@ -348,7 +348,7 @@ export default function SettingsView({ endpoint = '/api/settings' }: { endpoint?
       </details>
 
       <h2 className="section-title">Email validation</h2>
-      <p className="muted section-intro">Optional. Checks that each email found really works, using the first service that can answer.</p>
+      <p className="muted">Optional. Checks that each email found really works, using the first service that can answer.</p>
       <ol className="service-list">{validators.map((d, i) => serviceCard('validators', d, i, validators.length))}</ol>
       <details className="help section-help">
         <summary>How validation works</summary>
