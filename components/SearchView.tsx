@@ -5,7 +5,9 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { profileSlug } from '@/lib/linkedin';
 import type { MergedContact, PublicSettings, Search } from '@/lib/types';
 import { api, useToast } from './client';
+import Lantern from './Lantern';
 import ResultCard from './ResultCard';
+import Scene from './Scene';
 
 const PAGE = 50;
 const POLL_MS = 1500;
@@ -132,34 +134,40 @@ export default function SearchView() {
 
   return (
     <>
-      <form
-        className="search-box"
-        autoComplete="off"
-        onSubmit={(e) => {
-          e.preventDefault();
-          start(url);
-        }}
-      >
-        <input
-          type="text"
-          inputMode="url"
-          placeholder="Paste LinkedIn profile URL — e.g. linkedin.com/in/username"
-          value={url}
-          onChange={(e) => setUrl(e.target.value)}
-          required
-          autoFocus
-        />
-        <button type="submit" className="btn primary" disabled={busy}>
-          {busy ? 'Starting…' : 'Find contacts'}
-        </button>
-      </form>
+      <section className="hero">
+        <Scene />
+        <h1>Find emails and phone numbers</h1>
+        <p className="hero-lede">Paste a LinkedIn profile link, and we&apos;ll follow the trail through your providers, one by one.</p>
+        <form
+          className="search-box"
+          autoComplete="off"
+          onSubmit={(e) => {
+            e.preventDefault();
+            start(url);
+          }}
+        >
+          <input
+            type="text"
+            inputMode="url"
+            aria-label="LinkedIn profile URL"
+            placeholder="linkedin.com/in/username"
+            value={url}
+            onChange={(e) => setUrl(e.target.value)}
+            required
+            autoFocus
+          />
+          <button type="submit" className="btn primary" disabled={busy}>
+            {busy ? 'Starting…' : 'Find contacts'}
+          </button>
+        </form>
 
-      {settings && !ready && (
-        <p className="hint">
-          No provider configured yet. <Link href="/settings">Add an API key in Settings</Link>.
-        </p>
-      )}
-      {error && <p className="error">{error}</p>}
+        {settings && !ready && (
+          <p className="hint">
+            No provider configured yet. <Link href="/settings">Add an API key in Settings</Link>.
+          </p>
+        )}
+        {error && <p className="error" role="alert">{error}</p>}
+      </section>
 
       {current && current.id === currentId && (
         <ResultCard search={current} providerName={providerName} onCopy={copy} onRerun={start} />
@@ -170,13 +178,13 @@ export default function SearchView() {
           History {history.total > 0 && <span className="muted">({history.total})</span>}
         </h2>
         <div className="history-tools">
-          <input type="search" placeholder="Filter…" value={q} onChange={(e) => setQ(e.target.value)} />
+          <input type="search" placeholder="Filter…" aria-label="Filter history" value={q} onChange={(e) => setQ(e.target.value)} />
           <a className="btn ghost" href="/api/searches/export" download>Export CSV</a>
           <button className="btn ghost danger" onClick={clearAll}>Clear</button>
         </div>
       </div>
 
-      <div className="table-wrap">
+      {history.rows.length > 0 ? <div className="table-wrap">
         <table className="history">
           <thead>
             <tr><th>Profile</th><th>Emails</th><th>Phones</th><th>Date</th><th /></tr>
@@ -195,20 +203,22 @@ export default function SearchView() {
                   }}
                 >
                   <td>
-                    <div className="who">
-                      {r.full_name || slug}{' '}
+                    <div>
+                      {/* The click bubbles to the row; the button makes it reachable by keyboard. */}
+                      <button type="button" className="who">{r.full_name || slug}</button>{' '}
                       {r.status === 'running' && <span className="chip">searching…</span>}
                       {failed && <span className="chip err">error</span>}
                     </div>
                     <div className="slug">{slug}</div>
                   </td>
                   <td className="list">{contacts(r.emails, true)}</td>
-                  <td className="list">{contacts(r.phones)}</td>
+                  <td className="list phones">{contacts(r.phones)}</td>
                   <td className="date">{new Date(r.created_at).toLocaleString()}</td>
                   <td className="actions">
                     <button
                       className="icon-btn"
                       title="Delete"
+                      aria-label={`Delete ${r.full_name || slug} from history`}
                       onClick={(e) => {
                         e.stopPropagation();
                         remove(r.id);
@@ -222,8 +232,12 @@ export default function SearchView() {
             })}
           </tbody>
         </table>
-      </div>
-      {history.rows.length === 0 && <p className="muted center">{q.trim() ? 'No matches.' : 'No searches yet.'}</p>}
+      </div> : (
+        <div className="empty">
+          <Lantern size={44} />
+          <p>{q.trim() ? 'No matches.' : 'No searches yet. Paste a profile link above to start.'}</p>
+        </div>
+      )}
       {history.rows.length < history.total && (
         <button className="btn ghost center-block" onClick={() => loadHistory(true)}>Load more</button>
       )}

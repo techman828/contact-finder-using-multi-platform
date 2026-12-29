@@ -2,6 +2,7 @@ import type { Metadata } from 'next';
 import Link from 'next/link';
 import { notFound, redirect } from 'next/navigation';
 import IntegrationKeysView from '@/components/IntegrationKeysView';
+import PageHeader from '@/components/PageHeader';
 import SettingsView from '@/components/SettingsView';
 import { approvedUserOrRedirect } from '@/lib/session';
 import { getUser } from '@/lib/users';
@@ -19,11 +20,9 @@ export default async function ManageUserKeysPage({ params }: { params: Promise<{
 
   return (
     <>
-      <p><Link href="/admin">← Users</Link></p>
-      <h1>API keys of {user.name}</h1>
-      <p className="muted">
-        {user.email} · You are editing this user&apos;s account. Changes apply to their searches right away.
-      </p>
+      <PageHeader title={<>API keys of {user.name}</>} back={<Link href="/admin">← Users</Link>}>
+        <p>{user.email} · You are editing this user&apos;s account. Changes apply to their searches right away.</p>
+      </PageHeader>
       {user.status !== 'approved' && (
         <p className="hint">This account is {user.status === 'pending' ? 'waiting for approval' : 'disabled'}, so its keys can&apos;t be used right now.</p>
       )}

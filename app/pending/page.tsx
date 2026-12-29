@@ -1,5 +1,6 @@
 import type { Metadata } from 'next';
 import { redirect } from 'next/navigation';
+import AuthShell from '@/components/AuthShell';
 import LogoutButton from '@/components/LogoutButton';
 import { currentUser } from '@/lib/session';
 
@@ -12,7 +13,7 @@ export default async function PendingPage() {
   if (user.status === 'approved') redirect('/');
   const disabled = user.status === 'disabled';
   return (
-    <main className="auth-page">
+    <AuthShell>
       <div className="card auth-card">
         <h1>{disabled ? 'Access removed' : 'Waiting for approval'}</h1>
         <p>
@@ -23,6 +24,6 @@ export default async function PendingPage() {
         <p className="muted">Signed in as {user.email}</p>
         <LogoutButton className="btn" />
       </div>
-    </main>
+    </AuthShell>
   );
 }

@@ -5,6 +5,7 @@ import { useEffect, useState } from 'react';
 import type { User } from '@/lib/auth';
 import type { UserListItem } from '@/lib/users';
 import { api } from './client';
+import PageHeader from './PageHeader';
 
 const STATUS_LABEL: Record<User['status'], string> = { pending: 'Waiting for approval', approved: 'Authorized', disabled: 'Disabled' };
 const STATUS_CHIP: Record<User['status'], string> = { pending: 'warn', approved: 'ok', disabled: 'err' };
@@ -50,11 +51,12 @@ export default function AdminUsersView({ currentUserId }: { currentUserId: numbe
 
   return (
     <>
-      <h1>Users</h1>
-      <p className="muted">
-        People who register can't use Contact Finder until you authorize them. Users add their own provider API keys in
-        Settings, and you can manage the keys of every user from here. Each user only sees their own searches.
-      </p>
+      <PageHeader title="Users">
+        <p>
+          People who register can't use Contact Finder until you authorize them. Users add their own provider API keys in
+          Settings, and you can manage the keys of every user from here. Each user only sees their own searches.
+        </p>
+      </PageHeader>
       {error && <p className="error" role="alert">{error}</p>}
       {pending > 0 && <p className="hint">{pending === 1 ? '1 account is' : `${pending} accounts are`} waiting for approval.</p>}
 

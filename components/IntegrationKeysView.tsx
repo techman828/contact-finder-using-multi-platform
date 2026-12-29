@@ -4,6 +4,7 @@ import Link from 'next/link';
 import { useEffect, useState, type FormEvent } from 'react';
 import type { IntegrationKey } from '@/lib/integration-keys';
 import { api } from './client';
+import PageHeader from './PageHeader';
 
 /** `managedUser`: set when an admin manages another user's keys. Existing keys then can't be shown, only revoked. */
 export default function IntegrationKeysView({ managedUser }: { managedUser?: { id: number; name: string } }) {
@@ -92,13 +93,12 @@ export default function IntegrationKeysView({ managedUser }: { managedUser?: { i
           </p>
         </>
       ) : (
-        <>
-          <h1>API Keys</h1>
-          <p className="muted">
+        <PageHeader title="API Keys">
+          <p>
             Create keys so your own platforms can find emails from LinkedIn profile URLs. Searches made with your keys use the
             provider API keys you added in Settings, and appear in your search history.
           </p>
-        </>
+        </PageHeader>
       )}
       {error && <p className="error" role="alert">{error}</p>}
       {keys === null ? (

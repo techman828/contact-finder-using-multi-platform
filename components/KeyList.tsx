@@ -226,6 +226,7 @@ export default function KeyList({
                 <button
                   className="icon-btn"
                   title="Remove key"
+                  aria-label={`Remove ${k.label}`}
                   onClick={() => {
                     if (!k.id || confirm(`Remove "${k.label}" (${k.preview}) from ${providerName}? It is deleted right away.`)) {
                       onChange(keys.filter((x) => x.uid !== k.uid));
@@ -278,11 +279,12 @@ export default function KeyList({
       {addError ? (
         <span className="help err-text">{addError}</span>
       ) : (
-        <span className="help">
+        <details className="help">
+          <summary>How keys are used</summary>
           Keys are saved as soon as they're added. Keys are tried top to bottom. If a key is out of credits, invalid or rate-limited, the next key is used automatically.
           You can paste several keys at once (one per line or comma-separated).
           {canCheckCredits && ' Remaining credits are checked automatically once a day.'}
-        </span>
+        </details>
       )}
     </div>
   );

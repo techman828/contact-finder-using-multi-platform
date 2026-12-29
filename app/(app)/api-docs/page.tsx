@@ -1,14 +1,16 @@
 import type { Metadata } from 'next';
 import Link from 'next/link';
+import PageHeader from '@/components/PageHeader';
 
 export const metadata: Metadata = { title: 'API Docs · Contact Finder' };
 
 export default function ApiDocsPage() {
   return (
     <article className="api-docs">
-      <h1>Email Finder API</h1>
-      <p>Submit a LinkedIn profile URL and retrieve the email addresses the app finds. Requests run asynchronously.</p>
-      <p><a href="/openapi.json">OpenAPI specification (JSON)</a></p>
+      <PageHeader title="Email Finder API">
+        <p>Submit a LinkedIn profile URL and retrieve the email addresses the app finds. Requests run asynchronously.</p>
+        <p><a href="/openapi.json">OpenAPI specification (JSON)</a></p>
+      </PageHeader>
 
       <section className="card">
         <h2>Authentication</h2>

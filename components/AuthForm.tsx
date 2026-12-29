@@ -2,6 +2,7 @@
 
 import Link from 'next/link';
 import { useState, type FormEvent } from 'react';
+import AuthShell from './AuthShell';
 import { api } from './client';
 
 /** Sign-in and registration form. After success, a full page load picks up the new session cookie. */
@@ -30,7 +31,7 @@ export default function AuthForm({ mode }: { mode: 'login' | 'register' }) {
   }
 
   return (
-    <main className="auth-page">
+    <AuthShell>
       <form className="card auth-card" onSubmit={submit}>
         <h1>{register ? 'Create an account' : 'Sign in'}</h1>
         <p className="muted">
@@ -72,6 +73,6 @@ export default function AuthForm({ mode }: { mode: 'login' | 'register' }) {
           )}
         </p>
       </form>
-    </main>
+    </AuthShell>
   );
 }

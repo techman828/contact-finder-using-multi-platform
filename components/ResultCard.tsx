@@ -4,7 +4,7 @@ import { profileSlug } from '@/lib/linkedin';
 import type { EmailValidation, MergedContact, Search, StepStatus, ValidationStatus } from '@/lib/types';
 
 const STEP_LABEL: Record<StepStatus, string> = {
-  pending: 'waiting',
+  pending: 'queued',
   running: 'searching…',
   waiting: 'waiting for callback…',
   found: 'found',
@@ -20,6 +20,8 @@ const VALIDATION: Record<ValidationStatus, [label: string, cls: string]> = {
   invalid: ['invalid', 'err'],
   unknown: ['not validated', ''],
 };
+
+const count = (n: number, noun: string) => `${n} ${noun}${n === 1 ? '' : 's'}`;
 
 function validationTitle(v: EmailValidation, providerName: (id: string) => string) {
   return [
@@ -115,21 +117,27 @@ export default function ResultCard({
         <div><h3>Phones</h3>{list(s.phones, 'phone')}</div>
       </div>
 
-      <div className="steps">
+      <ol className="trail" aria-label="Providers asked, in order">
         {steps.map((p) => (
-          <span key={p.provider} className={`step ${p.status}`} title={p.message || ''}>
-            {(p.status === 'running' || p.status === 'waiting') && <span className="spinner" />}
-            <b>{providerName(p.provider)}</b> {STEP_LABEL[p.status] || p.status}
-            {p.status === 'found' && ` · ${p.emails.length}✉ ${p.phones.length}☎`}
-            {p.duration_ms != null && ` · ${(p.duration_ms / 1000).toFixed(1)}s`}
-            {p.api_key_label && ` · ${p.api_key_label}`}
-            {p.credits_left != null && ` · ${p.credits_left} cr left`}
+          <li key={p.provider} className={`stop ${p.status}`} title={p.message || ''}>
+            <b>{providerName(p.provider)}</b>
+            <span className="stop-status">
+              {STEP_LABEL[p.status] || p.status}
+              {p.status === 'found' && `: ${count(p.emails.length, 'email')}, ${count(p.phones.length, 'phone')}`}
+            </span>
+            <span className="stop-meta">
+              {[
+                p.duration_ms != null && `${(p.duration_ms / 1000).toFixed(1)}s`,
+                p.api_key_label,
+                p.credits_left != null && `${p.credits_left} credits left`,
+              ].filter(Boolean).join(' · ')}
+            </span>
             {['found', 'not_found', 'error', 'timeout', 'waiting'].includes(p.status) && (
-              <a className="raw" href={`/api/searches/${s.id}/raw/${p.provider}`} target="_blank" title="Raw API response">raw</a>
+              <a className="raw" href={`/api/searches/${s.id}/raw/${p.provider}`} target="_blank" title="Raw API response">raw response</a>
             )}
-          </span>
+          </li>
         ))}
-      </div>
+      </ol>
       {msgs.length > 0 && (
         <ul className="step-msgs">
           {msgs.map((p) => (
