@@ -42,10 +42,21 @@ export default function Scene({ variant = 'hero' }: { variant?: keyof typeof VIE
       <g className="scene-stars">
         {STARS.map(([x, y, r]) => <circle key={x} cx={x} cy={y} r={r} />)}
       </g>
-      <g className="scene-orb">
-        <circle cx="985" cy="104" r="78" opacity="0.14" />
-        <circle cx="985" cy="104" r="56" opacity="0.2" />
-        <circle cx="985" cy="104" r="36" />
+      <g className="scene-flight">
+        <g className="scene-orb">
+          <circle cx="985" cy="104" r="78" opacity="0.14" />
+          <circle cx="985" cy="104" r="56" opacity="0.2" />
+          <circle cx="985" cy="104" r="36" />
+        </g>
+        {/* A dragon crossing the sun (or the moon), on its way to the castle. */}
+        <g transform="translate(985 108) scale(0.8)">
+          <g className="scene-dragon">
+            <path opacity="0.7" d="M16 4C18-16 26-34 42-46C46-34 44-26 38-20C34-18 32-12 32-4Z" />
+            <path d="M-62 22C-46 10-34 18-18 12C-4 4 10 4 22 2C30 0 32-8 40-13L38-20L45-15C51-14 56-11 60-7L50-6C44-4 42 4 34 10C24 17 6 18-10 19C-28 22-42 17-54 25L-66 30Z" />
+            <path d="M18 5C16-14 8-32-6-48C-22-46-38-38-50-24C-40-26-34-22-31-14C-24-18-17-13-14-4C-9-6-5-2-4 8Z" />
+            <path d="M4 15L-4 26L8 21ZM18 14L12 25L23 19Z" />
+          </g>
+        </g>
       </g>
       <path
         className="scene-far"

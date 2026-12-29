@@ -48,18 +48,16 @@ function ContactRow({
     <div className={`contact ${v?.status === 'invalid' ? 'invalid' : ''}`}>
       <div className="meta">
         <a className="value" href={href}>{c.value}</a>
-        {c.type && <span className="chip">{c.type}</span>}
         {v ? (
           <span className={`chip ${VALIDATION[v.status][1]}`} title={validationTitle(v, providerName)}>{VALIDATION[v.status][0]}</span>
         ) : (
           c.verified && <span className="chip ok">verified</span>
         )}
-        {kind === 'email' && !c.sources?.length && <span className="chip">Source unknown</span>}
-        {c.sources?.map((s) => (
-          <span key={s} className="chip">{kind === 'email' ? `Found by ${providerName(s)}` : s}</span>
-        ))}
+        <span className="contact-note">
+          {[c.type, c.sources?.length ? `found by ${c.sources.map(providerName).join(', ')}` : 'source unknown'].filter(Boolean).join(' · ')}
+        </span>
       </div>
-      <button className="btn small ghost" onClick={() => onCopy(c.value)}>Copy</button>
+      <button className="btn small" aria-label={`Copy ${c.value}`} onClick={() => onCopy(c.value)}>Copy</button>
     </div>
   );
 }
@@ -83,9 +81,10 @@ export default function ResultCard({
     ) : (
       <div className="none">{running ? 'Searching…' : 'Not found'}</div>
     );
-  const msgs = steps.filter((p) => p.message && p.status !== 'skipped');
-  const validated = s.emails.filter((e) => e.validation);
-  const invalid = validated.filter((e) => e.validation!.status === 'invalid').length;
+  /** Skipped providers were never asked, so they are only listed in the details. */
+  const asked = steps.filter((p) => p.status !== 'skipped');
+  const problems = steps.filter((p) => p.message && (p.status === 'error' || p.status === 'timeout'));
+  const validated = s.emails.some((e) => e.validation);
 
   return (
     <article className="card" aria-live="polite">
@@ -104,46 +103,63 @@ export default function ResultCard({
 
       <div className="contacts">
         <div>
-          <h3>
-            Emails
-            {validated.length > 0 && (
-              <a className="raw" href={`/api/searches/${s.id}/raw/validation`} target="_blank" title="Raw email validation responses">
-                validation{invalid ? ` · ${invalid} invalid` : ''}
-              </a>
-            )}
-          </h3>
+          <h3>Emails</h3>
           {list(s.emails, 'email')}
         </div>
         <div><h3>Phones</h3>{list(s.phones, 'phone')}</div>
       </div>
 
-      <ol className="trail" aria-label="Providers asked, in order">
-        {steps.map((p) => (
-          <li key={p.provider} className={`stop ${p.status}`} title={p.message || ''}>
-            <b>{providerName(p.provider)}</b>
-            <span className="stop-status">
-              {STEP_LABEL[p.status] || p.status}
-              {p.status === 'found' && `: ${count(p.emails.length, 'email')}, ${count(p.phones.length, 'phone')}`}
-            </span>
-            <span className="stop-meta">
-              {[
-                p.duration_ms != null && `${(p.duration_ms / 1000).toFixed(1)}s`,
-                p.api_key_label,
-                p.credits_left != null && `${p.credits_left} credits left`,
-              ].filter(Boolean).join(' · ')}
-            </span>
-            {['found', 'not_found', 'error', 'timeout', 'waiting'].includes(p.status) && (
-              <a className="raw" href={`/api/searches/${s.id}/raw/${p.provider}`} target="_blank" title="Raw API response">raw response</a>
-            )}
-          </li>
-        ))}
-      </ol>
-      {msgs.length > 0 && (
+      {asked.length > 0 && (
+        <ol className="trail" aria-label="Providers asked, in order">
+          {asked.map((p) => (
+            <li key={p.provider} className={`stop ${p.status}`}>
+              <b>{providerName(p.provider)}</b>
+              <span className="stop-status">
+                {p.status === 'found'
+                  ? [p.emails.length && count(p.emails.length, 'email'), p.phones.length && count(p.phones.length, 'phone')].filter(Boolean).join(', ') || STEP_LABEL.found
+                  : STEP_LABEL[p.status] || p.status}
+              </span>
+            </li>
+          ))}
+        </ol>
+      )}
+      {problems.length > 0 && (
         <ul className="step-msgs">
-          {msgs.map((p) => (
+          {problems.map((p) => (
             <li key={p.provider}><b>{providerName(p.provider)}:</b> {p.message}</li>
           ))}
         </ul>
+      )}
+      {steps.length > 0 && (
+        <details className="step-details">
+          <summary>Search details</summary>
+          <ul>
+            {steps.map((p) => (
+              <li key={p.provider}>
+                <b>{providerName(p.provider)}</b>
+                <span>
+                  {[
+                    STEP_LABEL[p.status] || p.status,
+                    p.message,
+                    p.duration_ms != null && `${(p.duration_ms / 1000).toFixed(1)}s`,
+                    p.api_key_label && `key “${p.api_key_label}”`,
+                    p.credits_left != null && `${p.credits_left} credits left`,
+                  ].filter(Boolean).join(' · ')}
+                </span>
+                {['found', 'not_found', 'error', 'timeout', 'waiting'].includes(p.status) && (
+                  <a href={`/api/searches/${s.id}/raw/${p.provider}`} target="_blank" aria-label={`Raw response from ${providerName(p.provider)}`}>Raw response</a>
+                )}
+              </li>
+            ))}
+            {validated && (
+              <li>
+                <b>Email validation</b>
+                <span />
+                <a href={`/api/searches/${s.id}/raw/validation`} target="_blank" aria-label="Raw email validation response">Raw response</a>
+              </li>
+            )}
+          </ul>
+        </details>
       )}
     </article>
   );

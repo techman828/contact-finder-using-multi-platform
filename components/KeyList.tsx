@@ -63,7 +63,7 @@ function ResetDate({ k }: { k: DraftKey }) {
   const days = Math.ceil((new Date(k.creditsResetAt).getTime() - Date.now()) / 86_400_000);
   const when = days <= 0 ? 'due — check again' : days === 1 ? 'tomorrow' : `in ${days}d`;
   return (
-    <span className={`chip ${days <= 0 ? 'warn' : ''}`} title={`Credits reset ${new Date(k.creditsResetAt).toLocaleString()}`}>
+    <span className={days <= 0 ? 'chip warn' : 'help'} title={`Credits reset ${new Date(k.creditsResetAt).toLocaleString()}`}>
       resets {resetDay(k.creditsResetAt)} ({when})
     </span>
   );
@@ -84,15 +84,12 @@ function KeyStatus({ k, canCheckCredits }: { k: DraftKey; canCheckCredits: boole
   }
   if (k.credits != null && !(k.credits === 0 && k.lastErrorCode === 'NO_CREDITS')) {
     parts.push(
-      <span key="c" className={`chip ${k.credits > 0 ? 'ok' : 'err'}`}>
+      <span
+        key="c"
+        className={`chip ${k.credits > 0 ? 'ok' : 'err'}`}
+        title={k.creditsCheckedAt ? `Checked ${ago(k.creditsCheckedAt)}` : undefined}
+      >
         {k.credits.toLocaleString()} credits
-      </span>
-    );
-  }
-  if (k.creditsCheckedAt) {
-    parts.push(
-      <span key="t" className="help" title={`Credits checked ${new Date(k.creditsCheckedAt).toLocaleString()}`}>
-        checked {ago(k.creditsCheckedAt)}
       </span>
     );
   }
@@ -200,12 +197,16 @@ export default function KeyList({
       {keys.length > 0 && (
         <ul className="key-list">
           {keys.map((k, i) => (
-            <li key={k.uid} className={`key-item ${k.enabled ? '' : 'disabled'}`}>
-              <div className="order">
-                <button className="icon-btn" disabled={i === 0} onClick={() => move(i, -1)} title="Try earlier">▲</button>
-                <button className="icon-btn" disabled={i === keys.length - 1} onClick={() => move(i, 1)} title="Try later">▼</button>
-              </div>
-              <span className="key-pos">{i + 1}</span>
+            <li key={k.uid} className={`key-item ${k.enabled ? '' : 'disabled'} ${keys.length === 1 ? 'single' : ''}`}>
+              {keys.length > 1 && (
+                <>
+                  <div className="order">
+                    <button className="icon-btn" disabled={i === 0} onClick={() => move(i, -1)} title="Try earlier" aria-label={`Try ${k.label} earlier`}>▲</button>
+                    <button className="icon-btn" disabled={i === keys.length - 1} onClick={() => move(i, 1)} title="Try later" aria-label={`Try ${k.label} later`}>▼</button>
+                  </div>
+                  <span className="key-pos">{i + 1}</span>
+                </>
+              )}
               <input
                 type="text"
                 className="key-label"
@@ -276,16 +277,7 @@ export default function KeyList({
         />
         <button className="btn" onClick={add} disabled={!newKey.trim()}>Add key</button>
       </div>
-      {addError ? (
-        <span className="help err-text">{addError}</span>
-      ) : (
-        <details className="help">
-          <summary>How keys are used</summary>
-          Keys are saved as soon as they're added. Keys are tried top to bottom. If a key is out of credits, invalid or rate-limited, the next key is used automatically.
-          You can paste several keys at once (one per line or comma-separated).
-          {canCheckCredits && ' Remaining credits are checked automatically once a day.'}
-        </details>
-      )}
+      {addError && <span className="help err-text" role="alert">{addError}</span>}
     </div>
   );
 }

@@ -14,6 +14,9 @@ import prospeo from './prospeo';
 import hunter from './hunter';
 import icypeas from './icypeas';
 import contactout from './contactout';
+import apollo from './apollo';
+import peopledatalabs from './peopledatalabs';
+import forager from './forager';
 
-export const providers: Provider[] = [prospeo, hunter, icypeas, contactout];
+export const providers: Provider[] = [prospeo, hunter, icypeas, contactout, apollo, peopledatalabs, forager];
 export const providerById: Record<string, Provider> = Object.fromEntries(providers.map((p) => [p.id, p]));

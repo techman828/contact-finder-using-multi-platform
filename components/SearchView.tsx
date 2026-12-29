@@ -120,16 +120,11 @@ export default function SearchView() {
   }
 
   const ready = settings?.providers.some((p) => p.enabled && p.keys.some((k) => k.enabled));
-  const contacts = (arr: MergedContact[], showSources = false) =>
+  const contacts = (arr: MergedContact[]) =>
     arr.length ? arr.map((c) => (
-      <div key={c.value}>
-        <div>{c.value}</div>
-        {showSources && (
-          <small className="muted">
-            {c.sources?.length ? `Found by ${c.sources.map(providerName).join(', ')}` : 'Source unknown'}
-          </small>
-        )}
-      </div>
+      c.validation?.status === 'invalid'
+        ? <div key={c.value}><s className="muted" title="This email failed validation">{c.value}</s></div>
+        : <div key={c.value}>{c.value}</div>
     )) : <span className="muted">—</span>;
 
   return (
@@ -137,7 +132,7 @@ export default function SearchView() {
       <section className="hero">
         <Scene />
         <h1>Find emails and phone numbers</h1>
-        <p className="hero-lede">Paste a LinkedIn profile link, and we&apos;ll follow the trail through your providers, one by one.</p>
+        <p className="hero-lede">Paste a LinkedIn profile link to begin the quest.</p>
         <form
           className="search-box"
           autoComplete="off"
@@ -177,11 +172,13 @@ export default function SearchView() {
         <h2>
           History {history.total > 0 && <span className="muted">({history.total})</span>}
         </h2>
-        <div className="history-tools">
-          <input type="search" placeholder="Filter…" aria-label="Filter history" value={q} onChange={(e) => setQ(e.target.value)} />
-          <a className="btn ghost" href="/api/searches/export" download>Export CSV</a>
-          <button className="btn ghost danger" onClick={clearAll}>Clear</button>
-        </div>
+        {(history.total > 0 || q) && (
+          <div className="history-tools">
+            <input type="search" placeholder="Filter…" aria-label="Filter history" value={q} onChange={(e) => setQ(e.target.value)} />
+            <a className="btn quiet" href="/api/searches/export" download>Export CSV</a>
+            <button className="btn quiet danger" onClick={clearAll}>Clear all</button>
+          </div>
+        )}
       </div>
 
       {history.rows.length > 0 ? <div className="table-wrap">
@@ -209,11 +206,11 @@ export default function SearchView() {
                       {r.status === 'running' && <span className="chip">searching…</span>}
                       {failed && <span className="chip err">error</span>}
                     </div>
-                    <div className="slug">{slug}</div>
+                    {r.full_name && <div className="slug">{slug}</div>}
                   </td>
-                  <td className="list">{contacts(r.emails, true)}</td>
+                  <td className="list">{contacts(r.emails)}</td>
                   <td className="list phones">{contacts(r.phones)}</td>
-                  <td className="date">{new Date(r.created_at).toLocaleString()}</td>
+                  <td className="date" title={new Date(r.created_at).toLocaleString()}>{new Date(r.created_at).toLocaleDateString()}</td>
                   <td className="actions">
                     <button
                       className="icon-btn"

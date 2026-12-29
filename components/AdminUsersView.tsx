@@ -53,8 +53,7 @@ export default function AdminUsersView({ currentUserId }: { currentUserId: numbe
     <>
       <PageHeader title="Users">
         <p>
-          People who register can't use Contact Finder until you authorize them. Users add their own provider API keys in
-          Settings, and you can manage the keys of every user from here. Each user only sees their own searches.
+          New accounts need your approval before they can search. Each user only sees their own searches.
         </p>
       </PageHeader>
       {error && <p className="error" role="alert">{error}</p>}
@@ -89,8 +88,7 @@ export default function AdminUsersView({ currentUserId }: { currentUserId: numbe
                     <td><span className={`chip ${STATUS_CHIP[u.status]}`}>{STATUS_LABEL[u.status]}</span></td>
                     <td>{u.role === 'admin' ? 'Admin' : 'User'}</td>
                     <td>
-                      <div className="slug">{u.provider_keys} provider</div>
-                      <div className="slug">{u.integration_keys} integration</div>
+                      <div className="slug">{u.provider_keys} provider, {u.integration_keys} integration</div>
                       <Link href={self ? '/settings' : `/admin/users/${u.id}`} aria-label={`Manage API keys of ${u.name}`}>Manage keys</Link>
                     </td>
                     <td className="date">{fmt(u.created_at)}</td>

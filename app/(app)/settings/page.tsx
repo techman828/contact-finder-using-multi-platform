@@ -8,7 +8,7 @@ export default function SettingsPage() {
   return (
     <>
       <PageHeader title="Settings">
-        <p>Choose which services look for contacts, in what order, and with which API keys.</p>
+        <p>Choose who searches for contacts, and in what order. Changes save automatically.</p>
       </PageHeader>
       <SettingsView />
     </>

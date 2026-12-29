@@ -1,10 +1,10 @@
 import type { Metadata } from 'next';
-import { Alegreya_Sans, Almendra } from 'next/font/google';
+import { Almendra, Nunito } from 'next/font/google';
 import './globals.css';
 
-/** Storybook face for titles only; everything people read or copy is set in Alegreya Sans. */
+/** Storybook face for the brand and page titles only; everything else is set in Nunito, which stays clear at small sizes. */
 const display = Almendra({ subsets: ['latin', 'latin-ext'], weight: '700', variable: '--font-display' });
-const body = Alegreya_Sans({ subsets: ['latin', 'latin-ext'], weight: ['400', '500', '700'], variable: '--font-body' });
+const body = Nunito({ subsets: ['latin', 'latin-ext'], variable: '--font-body' });
 
 export const metadata: Metadata = {
   title: 'Contact Finder',

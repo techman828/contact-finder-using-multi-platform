@@ -1,8 +1,12 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { FAILOVER_CODES } from '@/lib/keys';
 import { normalizeLinkedinUrl } from '@/lib/linkedin';
 import prospeo from '@/lib/providers/prospeo';
 import hunter from '@/lib/providers/hunter';
 import contactout from '@/lib/providers/contactout';
+import apollo from '@/lib/providers/apollo';
+import forager, { polling as foragerPolling } from '@/lib/providers/forager';
+import peopledatalabs from '@/lib/providers/peopledatalabs';
 import { providerById } from '@/lib/providers';
 import icypeas, { companyDomain, polling } from '@/lib/providers/icypeas';
 import type { ProviderResult } from '@/lib/types';
@@ -294,6 +298,187 @@ describe('icypeas', () => {
     expect(companyDomain('acme.io')).toBe('acme.io');
     expect(companyDomain('https://www.linkedin.com/company/acme')).toBeNull();
     expect(companyDomain('')).toBeNull();
+  });
+});
+
+describe('apollo', () => {
+  const li = { ...base, linkedinUrl: 'https://www.linkedin.com/in/jane-doe' };
+  const person = {
+    name: 'Jane Doe', title: 'CTO', headline: 'CTO at Acme', email: 'jane@acme.com', email_status: 'verified', match_confidence: 'high',
+    personal_emails: ['jane@example.com', 'Jane@Acme.com'], city: 'Paris', state: null, country: 'France', organization: { name: 'Acme' },
+  };
+
+  it('matches by LinkedIn URL without asking for phones', async () => {
+    const calls = mockFetch(() => json(200, { person }));
+    expect(providerById.apollo).toBe(apollo);
+    const r = (await apollo.lookup(li)) as ProviderResult;
+    const u = new URL(calls[0].url);
+    expect(u.origin + u.pathname).toBe('https://api.apollo.io/api/v1/people/match');
+    expect(Object.fromEntries(u.searchParams)).toEqual({ linkedin_url: li.linkedinUrl, reveal_personal_emails: 'true', reveal_phone_number: 'false' });
+    expect(calls[0].headers['x-api-key']).toBe('K');
+    expect(r).toMatchObject({ found: true, phones: [], person: { fullName: 'Jane Doe', headline: 'CTO at Acme', company: 'Acme', location: 'Paris, France' } });
+    expect(r.emails).toEqual([
+      { value: 'jane@acme.com', type: 'work', verified: true, confidence: null },
+      { value: 'jane@example.com', type: 'personal', verified: false, confidence: null },
+    ]);
+  });
+
+  it('skips when an email is known, and handles no match and locked emails', async () => {
+    const calls = mockFetch(() => json(200, { person: { match_confidence: 'none' } }));
+    expect(await apollo.lookup({ ...li, need: { email: false, phone: true } })).toMatchObject({ found: false, message: expect.stringMatching(/Skipped/) });
+    expect(calls).toHaveLength(0);
+    expect(await apollo.lookup(li)).toMatchObject({ found: false, emails: [] });
+    mockFetch(() => json(200, { person: null }));
+    expect(await apollo.lookup(li)).toMatchObject({ found: false, emails: [] });
+    mockFetch(() => json(200, { person: { name: 'Jane Doe', email: 'email_not_unlocked@domain.com', match_confidence: 'low' } }));
+    expect(await apollo.lookup(li)).toMatchObject({ found: false, emails: [], message: expect.stringMatching(/Low-confidence/) });
+  });
+
+  it('drops unverified emails when asked', async () => {
+    mockFetch(() => json(200, { person: { ...person, email_status: 'unverified', personal_emails: ['jane@acme.com'] } }));
+    expect(await apollo.lookup({ ...li, options: { onlyVerified: true } })).toMatchObject({ found: false, message: expect.stringMatching(/unverified/) });
+  });
+
+  it.each([
+    [401, { error_details: { code: 'AUTH.AUTHENTICATION.API_KEY_INVALID', message: 'This API key is not valid.' } }, 'INVALID_API_KEY'],
+    [401, { error_details: { code: 'AUTH.AUTHENTICATION.WORKSPACE_DEACTIVATED', message: 'x' } }, 'ACCOUNT_DISABLED'],
+    [403, { error_details: { code: 'AUTH.AUTHORIZATION.API_ACCESS_NOT_ENABLED', message: 'Your plan does not include API access.' } }, 'ACCOUNT_DISABLED'],
+    [422, { error: 'You are out of credits!' }, 'NO_CREDITS'],
+    [422, { error: 'linkedin_url is not valid' }, 'INVALID_REQUEST'],
+  ])('maps HTTP %s to a code (%#)', async (status, body, code) => {
+    mockFetch(() => json(status, body));
+    await expect(apollo.lookup(li)).rejects.toMatchObject({ code });
+  });
+
+  it('reads the email credits, and does not blame a key that may not read them', async () => {
+    const calls = mockFetch(() => json(200, { credit_usage_stats: { lead_credit: { limit: 100, consumed: 25, left_over: 75 } }, current_credit_cycle: { end_date: '2027-01-01T00:00:00.000Z' } }));
+    expect(await apollo.credits!('K')).toEqual({ credits: 75, resetsAt: '2027-01-01T00:00:00.000Z' });
+    expect(new URL(calls[0].url).pathname).toBe('/api/v1/usage_stats/credit_usage_stats');
+    mockFetch(() => json(403, { error_details: { code: 'AUTH.AUTHORIZATION.ENDPOINT_ACCESS_DENIED', message: 'x' } }));
+    const err: any = await apollo.credits!('K').catch((e) => e);
+    expect(FAILOVER_CODES.has(err.code)).toBe(false);
+  });
+});
+
+describe('peopledatalabs', () => {
+  const li = { ...base, linkedinUrl: 'https://www.linkedin.com/in/jane-doe' };
+  const data = {
+    full_name: 'Jane Doe', job_title: 'Cto', job_company_name: 'Acme', location_name: 'Paris, France',
+    work_email: 'jane@acme.com', recommended_personal_email: 'jane@example.com', personal_emails: ['old@example.com', 'jane@example.com'],
+  };
+
+  it('enriches by profile URL and reads the credits left from the headers', async () => {
+    const calls = mockFetch(() => json(200, { status: 200, likelihood: 9, data }, { 'x-totallimit-remaining': '41' }));
+    expect(providerById.peopledatalabs).toBe(peopledatalabs);
+    const r = (await peopledatalabs.lookup(li)) as ProviderResult;
+    const u = new URL(calls[0].url);
+    expect(u.pathname).toBe('/v5/person/enrich');
+    expect(u.searchParams.get('profile')).toBe(li.linkedinUrl);
+    expect(u.searchParams.get('min_likelihood')).toBe('6');
+    expect(u.searchParams.get('required')).toBe('work_email OR personal_emails');
+    expect(u.searchParams.has('api_key')).toBe(false);
+    expect(calls[0].headers['X-Api-Key']).toBe('K');
+    expect(r).toMatchObject({ found: true, creditsLeft: 41, phones: [], person: { fullName: 'Jane Doe', company: 'Acme' } });
+    expect(r.emails.map((e) => [e.value, e.type])).toEqual([['jane@acme.com', 'work'], ['jane@example.com', 'personal']]);
+
+    const all = (await peopledatalabs.lookup({ ...li, options: { allPersonalEmails: true, requireEmail: false } })) as ProviderResult;
+    expect(all.emails.map((e) => e.value)).toEqual(['jane@acme.com', 'jane@example.com', 'old@example.com']);
+    expect(new URL(calls[1].url).searchParams.has('required')).toBe(false);
+  });
+
+  it('handles no match, a known email, and plans that hide the values', async () => {
+    const calls = mockFetch(() => json(404, { status: 404, error: { type: 'not_found', message: 'No records were found matching your request' } }));
+    expect(await peopledatalabs.lookup({ ...li, need: { email: false, phone: true } })).toMatchObject({ found: false, message: expect.stringMatching(/Skipped/) });
+    expect(calls).toHaveLength(0);
+    expect(await peopledatalabs.lookup(li)).toMatchObject({ found: false, emails: [], creditsLeft: null });
+    mockFetch(() => json(200, { status: 200, data: { full_name: 'Jane Doe', work_email: true, recommended_personal_email: false, personal_emails: true } }));
+    expect(await peopledatalabs.lookup(li)).toMatchObject({ found: false, emails: [], message: expect.stringMatching(/plan/) });
+  });
+
+  it.each([[400, 'INVALID_REQUEST'], [401, 'INVALID_API_KEY'], [402, 'NO_CREDITS'], [500, 'PROVIDER_ERROR']])('maps HTTP %s to %s', async (status, code) => {
+    mockFetch(() => json(status, { status, error: { type: ['x'], message: 'x' } }));
+    await expect(peopledatalabs.lookup(li)).rejects.toMatchObject({ code });
+  });
+
+  it('reads credits from a request that names nobody', async () => {
+    const calls = mockFetch(() => json(400, { status: 400 }, { 'x-totallimit-remaining': '0' }));
+    expect(await peopledatalabs.credits!('K')).toEqual({ credits: 0 });
+    expect(new URL(calls[0].url).search).toBe('');
+    mockFetch(() => json(400, { status: 400 }));
+    await expect(peopledatalabs.credits!('K')).rejects.toMatchObject({ code: 'PROVIDER_ERROR' });
+    mockFetch(() => json(401, { status: 401 }));
+    await expect(peopledatalabs.credits!('K')).rejects.toMatchObject({ code: 'INVALID_API_KEY' });
+  });
+});
+
+describe('forager', () => {
+  const li = { ...base, linkedinUrl: 'https://www.linkedin.com/in/jane-doe' };
+  const user = { id: 1, accounts: [{ id: 7, subscription: { credits_balance: '0.00' } }, { id: 8, subscription: { credits_balance: '120.50' } }] };
+  const WORK = '/api/v2/8/datastorage/person_contacts_lookup/work_emails/';
+  const PERSONAL = '/api/8/datastorage/person_contacts_lookup/personal_emails/';
+  foragerPolling.intervalMs = 1;
+
+  function mock(job: () => unknown, personal: () => Response = () => json(200, [])) {
+    const calls = mockFetch((url) => {
+      const path = new URL(url).pathname;
+      if (path === '/api/users/current/') return json(200, user);
+      if (path === WORK) return json(202, { job_id: 'J1', status: 'queued' });
+      if (path === `${WORK}J1/`) return json(200, job());
+      if (path === PERSONAL) return personal();
+      return json(404, {});
+    });
+    return { calls, paths: () => calls.map((c) => new URL(c.url).pathname) };
+  }
+
+  it('finds the account, then submits and polls the work email', async () => {
+    let reads = 0;
+    const { calls, paths } = mock(() => (++reads < 2 ? { status: 'running', emails: [] } : { status: 'completed', result: 'found', emails: [{ email: 'jane@acme.com', validation_status: 'valid' }] }));
+    expect(providerById.forager).toBe(forager);
+    const r = (await forager.lookup(li)) as ProviderResult;
+    expect(paths()).toEqual(['/api/users/current/', WORK, `${WORK}J1/`, `${WORK}J1/`]);
+    expect(calls[1].body).toEqual({ linkedin_public_identifier: 'jane-doe' });
+    expect(calls.every((c) => c.headers['X-API-KEY'] === 'K')).toBe(true);
+    expect(r).toMatchObject({ found: true, phones: [], emails: [{ value: 'jane@acme.com', type: 'work', verified: true }] });
+  });
+
+  it('accepts every documented shape of a work email', async () => {
+    mock(() => ({ status: 'completed', emails: ['a@acme.com', ['b@acme.com', 'valid'], ['c@acme.com', 'invalid']] }));
+    const r = (await forager.lookup(li)) as ProviderResult;
+    expect(r.emails.map((e) => [e.value, e.verified])).toEqual([['a@acme.com', false], ['b@acme.com', true]]);
+    expect(r.message).toMatch(/invalid/);
+  });
+
+  it('falls back to a personal email, unless turned off', async () => {
+    const job = () => ({ status: 'failed', error_code: 'no_current_employer', emails: [] });
+    const { paths } = mock(job, () => json(200, [{ email: 'jane@example.com', email_type: 'personal', validation_status: 'risky' }]));
+    expect(await forager.lookup(li)).toMatchObject({ found: true, emails: [{ value: 'jane@example.com', type: 'personal', verified: false }] });
+    expect(paths().at(-1)).toBe(PERSONAL);
+    const off = mock(job);
+    expect(await forager.lookup({ ...li, options: { personalEmails: false } })).toMatchObject({ found: false, message: expect.stringMatching(/No current employer/) });
+    expect(off.paths()).not.toContain(PERSONAL);
+    mock(job, () => new Response('', { status: 200 })); // documented as "200 OK with an empty body"
+    expect(await forager.lookup(li)).toMatchObject({ found: false, emails: [] });
+  });
+
+  it('skips when an email is known, stops waiting for a slow job, and reports a broken one', async () => {
+    const { calls } = mock(() => ({ status: 'running' }));
+    expect(await forager.lookup({ ...li, need: { email: false, phone: true } })).toMatchObject({ found: false, message: expect.stringMatching(/Skipped/) });
+    expect(calls).toHaveLength(0);
+    const wait = foragerPolling.maxWaitMs;
+    foragerPolling.maxWaitMs = 5;
+    expect(await forager.lookup(li)).toMatchObject({ found: false, message: expect.stringMatching(/still processing/) });
+    foragerPolling.maxWaitMs = wait;
+    mock(() => ({ status: 'failed', error_code: 'provider_error', emails: [] }));
+    await expect(forager.lookup(li)).rejects.toMatchObject({ code: 'PROVIDER_ERROR' });
+  });
+
+  it('maps errors and reads credits', async () => {
+    mockFetch(() => json(403, { detail: 'Authentication credentials were not provided.' }));
+    await expect(forager.lookup(li)).rejects.toMatchObject({ code: 'INVALID_API_KEY' });
+    mock(() => ({ status: 'completed', result: 'not_found', emails: [] }), () => json(402, { message: 'Not enough credits' }));
+    await expect(forager.lookup(li)).rejects.toMatchObject({ code: 'NO_CREDITS' });
+    mock(() => ({}));
+    expect(await forager.credits!('K')).toEqual({ credits: 120 });
   });
 });
 

@@ -95,8 +95,7 @@ export default function IntegrationKeysView({ managedUser }: { managedUser?: { i
       ) : (
         <PageHeader title="API Keys">
           <p>
-            Create keys so your own platforms can find emails from LinkedIn profile URLs. Searches made with your keys use the
-            provider API keys you added in Settings, and appear in your search history.
+            Let your own platforms search with Contact Finder. <Link href="/api-docs">Read the API docs</Link> to get started.
           </p>
         </PageHeader>
       )}
@@ -132,7 +131,7 @@ export default function IntegrationKeysView({ managedUser }: { managedUser?: { i
             )}
           </section>
           <section className="card">
-            <h2>{managedUser ? 'Existing keys' : 'Your integration keys'}</h2>
+            <h2>{managedUser ? 'Existing keys' : 'Your keys'}</h2>
             {keys.length === 0 ? <p className="muted">No integration keys yet.</p> : (
               <ul className="key-list">
                 {keys.map((key) => (
@@ -162,13 +161,6 @@ export default function IntegrationKeysView({ managedUser }: { managedUser?: { i
           </section>
         </>
       )}
-      {!managedUser && <section className="card">
-        <h2>Call the email finder</h2>
-        <p>Send <code>Authorization: Bearer YOUR_API_KEY</code> with both requests.</p>
-        <p><code>POST /api/v1/email-searches</code> with a JSON body such as <code>{'{"url":"https://www.linkedin.com/in/username"}'}</code>.</p>
-        <p>Poll <code>GET /api/v1/email-searches/ID</code> using the returned search ID until the status leaves <code>running</code>. The response includes an <code>emails</code> array.</p>
-        <Link href="/api-docs">View API documentation</Link>
-      </section>}
     </>
   );
 }

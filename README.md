@@ -1,6 +1,6 @@
 # Contact Finder
 
-A Next.js app for Vercel. Paste a LinkedIn profile URL and get emails and phone numbers. Providers are tried in order (a "waterfall"): by default Prospeo, then Hunter.io, then Icypeas, then ContactOut (reorder them in Settings). It stops once it has what you need. Every search is saved to history in Postgres.
+A Next.js app for Vercel. Paste a LinkedIn profile URL and get emails and phone numbers. Providers are tried in order (a "waterfall"): by default Prospeo, then Hunter.io, then Icypeas, ContactOut, Apollo.io, People Data Labs and Forager.ai (reorder them in Settings). It stops once it has what you need. Every search is saved to history in Postgres.
 
 ## Deploy to Vercel
 
@@ -73,13 +73,24 @@ GET  /api/searches/:id        UI polls every 1.5s; also times out overdue callba
 
 **ContactOut** uses `GET https://api.contactout.com/v1/people/linkedin` with the API token in the `token` header. It requests personal and work emails, including real-time work email verification, for one LinkedIn profile. A successful email lookup costs one email credit. Phone lookup is disabled. By default, ContactOut skips a lookup when a usable email was already found. Its `GET /v1/stats` endpoint supplies the remaining email credits (prepaid or postpaid). A ContactOut key is disabled automatically when a credit check reports exactly 0 or 100 credits, or a search fails because it is out of credits. It stays disabled until you turn it back on in Settings, and the next check disables it again if the balance is still 0 or 100. [API documentation](https://contactout.com/api_docs/).
 
+The next three are used for **emails only**: phone lookups are off, and by default each one is skipped when a usable email was already found.
+
+| | Apollo.io | People Data Labs | Forager.ai |
+|---|---|---|---|
+| Endpoint | `POST https://api.apollo.io/api/v1/people/match?linkedin_url=…` | `GET https://api.peopledatalabs.com/v5/person/enrich?profile=…` | 1. `GET https://api-v2.forager.ai/api/users/current/` (account ID, free) 2. `POST /api/v2/{account}/datastorage/person_contacts_lookup/work_emails/`, polled every 5s for up to 60s 3. `POST /api/{account}/datastorage/person_contacts_lookup/personal_emails/` when there is no work email (optional) |
+| Auth header | `x-api-key` | `X-Api-Key` | `X-API-KEY` (the account ID is looked up from the key) |
+| Finds | Work + personal emails (no personal emails for people in GDPR regions) | Work email + recommended personal email | Work email, else personal email |
+| Cost | 1 credit per match; none without a match | 1 credit per match. By default a profile without an email doesn't count as a match | 5 credits per work email, 5 per personal lookup, only when found |
+| Credits check | `POST /usage_stats/credit_usage_stats` (the key needs access to it, or must be a master key) | The `x-totallimit-remaining` response header, read from a request without parameters | `GET /api/users/current/` |
+| Good to know | The key needs access to `people/match` | The free plan hides email addresses, so it finds nothing | Bad keys get HTTP 403, not 401 |
+
 ## Email validation
 
 *Settings → Email validation* lists the validation services: emailvalidation.io, BounceZero and Emailable. Add API keys and reorder them the same way as the finders. Several keys per service work, with the same failover.
 
 - **When.** Inside the waterfall, right after a provider returns emails and before the stop rule is checked. An email found by several providers is checked once. Late webhook results are checked too.
 - **Which service.** The first enabled service with a key. If it can't answer (key out of credits, invalid or rate-limited → next key; other error or an *unknown* result → next service), the next one is tried.
-- **Verdicts.** `valid`, `risky` (catch-all, role address, …), `invalid` (bounces, disposable, spam trap) or `unknown` (no service could answer). The result card shows the verdict as a badge on each email. Hover it to see the reason. The *validation* link next to *Emails* shows the raw responses.
+- **Verdicts.** `valid`, `risky` (catch-all, role address, …), `invalid` (bounces, disposable, spam trap) or `unknown` (no service could answer). The result card shows the verdict as a badge on each email. Hover it to see the reason. *Search details* below the results links to the raw responses.
 - **Invalid emails** stay in the results, struck through and listed last, but don't count as found. The stop rule ignores them, Hunter's "skip when an email was found" ignores them, and a search whose only emails are invalid (and no phone) ends as *not found*. The CSV export puts them in a separate *Invalid emails* column. `unknown` emails count as found, so a validator outage doesn't make every search run every provider.
 - With no validation service set up, nothing changes.
 
