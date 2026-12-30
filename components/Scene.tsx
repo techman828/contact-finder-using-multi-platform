@@ -1,5 +1,5 @@
 /**
- * The storybook valley behind the page headers: dawn in light mode, moonlight in dark mode.
+ * The storybook valley behind the page headers: daylight in light mode, moonlight in dark mode.
  * Purely decorative. All colours come from the --scene-* variables in globals.css.
  */
 const VIEW = {
