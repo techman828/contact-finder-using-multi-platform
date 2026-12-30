@@ -3,6 +3,9 @@ import type { Contact, Provider } from '../types';
 
 const BASE = 'https://api.contactout.com/v1';
 
+/** An exhausted key still answers HTTP 200, but with these addresses instead of the person's real ones. */
+const PLACEHOLDER_EMAILS = new Set(['email1@example.com', 'email2@gmail.com']);
+
 function apiError(status: number, body: any) {
   const detail = String(body?.message || body?._text || `HTTP ${status}`);
   let code = 'PROVIDER_ERROR';
@@ -66,6 +69,11 @@ const contactout: Provider = {
     for (const value of addresses(profile.email)) {
       const key = value.toLowerCase();
       if (!emails.has(key)) emails.set(key, { value, type: null, verified: false });
+    }
+
+    // NO_CREDITS disables this key and retries the lookup with the next one (see runStep in lib/waterfall.ts).
+    if (emails.size && [...emails.keys()].every((email) => PLACEHOLDER_EMAILS.has(email))) {
+      throw new ProviderError('NO_CREDITS', 'ContactOut: this key is out of credits (placeholder emails returned)', { status, body });
     }
 
     return { found: emails.size > 0, emails: [...emails.values()], phones: [], raw: body };

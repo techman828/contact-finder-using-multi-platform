@@ -62,6 +62,7 @@ describe.skipIf(!url)('waterfall engine (postgres)', async () => {
   function mockFetch(handlers: {
     hook?: Handler;
     prospeo?: Handler;
+    contactout?: Handler;
     emailvalidation?: (email: string, key: string) => Response;
     bouncezero?: Handler;
   }) {
@@ -69,13 +70,13 @@ describe.skipIf(!url)('waterfall engine (postgres)', async () => {
     vi.stubGlobal('fetch', async (u: string, init: RequestInit) => {
       const body = init.body ? JSON.parse(String(init.body)) : undefined;
       const h0 = (init.headers || {}) as Record<string, string>;
-      const key = h0.apikey || h0['X-KEY'] || h0['X-API-Key'] || h0.Authorization;
+      const key = h0.apikey || h0.token || h0['X-KEY'] || h0['X-API-Key'] || h0.Authorization;
       calls.push({ url: u, body, key });
       if (u.includes('emailvalidation.io')) {
         if (!handlers.emailvalidation) throw new Error(`unexpected fetch ${u}`);
         return handlers.emailvalidation(new URL(u).searchParams.get('email')!, key);
       }
-      const h = u.includes('hook.test') ? handlers.hook : u.includes('bouncezero') ? handlers.bouncezero : handlers.prospeo;
+      const h = u.includes('hook.test') ? handlers.hook : u.includes('contactout.com') ? handlers.contactout : u.includes('bouncezero') ? handlers.bouncezero : handlers.prospeo;
       if (!h) throw new Error(`unexpected fetch ${u}`);
       return h(body, key);
     });
@@ -322,6 +323,31 @@ describe.skipIf(!url)('waterfall engine (postgres)', async () => {
     const id2 = await createSearch(USER.id, 'https://www.linkedin.com/in/failover-2');
     await advance(id2);
     expect(calls.slice(2).map((c) => c.key)).toEqual(['SH-good-0002']);
+  });
+
+  it('disables a ContactOut key that returns placeholder emails and retries with the next key', async () => {
+    const { listKeys } = await import('@/lib/keys');
+    await configure();
+    await saveSettings(USER, {
+      providers: [
+        { id: 'hook', enabled: false },
+        { id: 'prospeo', enabled: false },
+        { id: 'contactout', enabled: true, keys: [{ label: 'CO 1', apiKey: 'CO-empty-0001' }, { label: 'CO 2', apiKey: 'CO-good-0002' }] },
+      ],
+    });
+    mockFetch({
+      contactout: (_b, key) => json(200, { status_code: 200, profile: {
+        email: key === 'CO-empty-0001' ? ['email1@example.com', 'email2@gmail.com'] : ['jane@acme.com'],
+      } }),
+    });
+    const id = await createSearch(USER.id, 'https://www.linkedin.com/in/placeholder');
+    await advance(id);
+    const s = (await getSearch(USER.id, id))!;
+    expect(calls.map((c) => c.key)).toEqual(['CO-empty-0001', 'CO-good-0002']);
+    expect(s.emails.map((e) => e.value)).toEqual(['jane@acme.com']);
+    const keys = await listKeys(USER.id);
+    expect(keys.find((k) => k.api_key === 'CO-empty-0001')).toMatchObject({ enabled: false, credits: 0, last_error_code: 'NO_CREDITS' });
+    expect(keys.find((k) => k.api_key === 'CO-good-0002')).toMatchObject({ enabled: true, last_error_code: null });
   });
 
   it('reports when every key fails, and does not fail over on non-key errors', async () => {

@@ -202,6 +202,15 @@ describe('contactout', () => {
     await expect(contactout.lookup(li)).rejects.toMatchObject({ code });
   });
 
+  it.each([
+    [{ email: ['email1@example.com'] }],
+    [{ email: ['email2@gmail.com'] }],
+    [{ email: ['Email1@Example.com', 'email2@gmail.com'], work_email: ['email1@example.com'], personal_email: ['email2@gmail.com'] }],
+  ])('treats placeholder emails as an exhausted key: %j', async (profile) => {
+    mockFetch(() => json(200, { status_code: 200, profile }));
+    await expect(contactout.lookup(li)).rejects.toMatchObject({ code: 'NO_CREDITS' });
+  });
+
   it('reads postpaid and prepaid email balances', async () => {
     const calls = mockFetch(() => json(200, { status_code: 200, usage: { quota: 200, remaining: 100 } }));
     expect(await contactout.credits!('K')).toEqual({ credits: 100 });
